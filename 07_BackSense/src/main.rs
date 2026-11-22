@@ -40,9 +40,9 @@ use db::{
 use dsp::{AudioDspEngine, DspConfig, DspMetrics, SpectrumAnalyzer};
 use profiles::{is_safe_profile_filename, AudioProfile, AudioProfileInfo, ProfileStore};
 use protocol::{
-    list_serial_ports, run_ptp_server, run_serial_source_blocking, run_simulator_source,
-    run_udp_source, AudioPacket, InputKind, NetworkStats, SequenceTracker, SimSignalType,
-    SourceConfig,
+    build_bsnk_bytes, list_serial_ports, run_ptp_server, run_serial_source_blocking,
+    run_simulator_source, run_udp_source, AudioPacket, InboundDatagram, InboundFrame, InputKind,
+    NetworkStats, SequenceTracker, SimSignalType, SourceConfig, TrackerOutput,
 };
 use recorder::{is_safe_wav_filename, LocalAplayOutput, RecordingFileInfo, RecordingStatus, WavRecorder};
 use room::{
@@ -213,7 +213,8 @@ struct AppState {
     aplay: LocalAplayOutput,
     telemetry_tx: broadcast::Sender<String>,
     audio_tx: broadcast::Sender<Vec<u8>>,
-    pkt_tx: mpsc::Sender<AudioPacket>,
+    pkt_tx: mpsc::Sender<InboundDatagram>,
+    nack_tx: Mutex<Option<mpsc::Sender<(std::net::SocketAddr, Vec<u8>)>>>,
     active_source: Mutex<Option<ActiveSourceTask>>,
     ptp_task: Mutex<Option<ActiveSourceTask>>,
     latest_snapshot: RwLock<Option<TelemetrySnapshot>>,
@@ -257,13 +258,18 @@ impl AppState {
         let stop_clone = Arc::clone(&stop_flag);
 
         let task = match new_cfg.kind {
-            InputKind::Stopped => None,
+            InputKind::Stopped => {
+                *self.nack_tx.lock().unwrap() = None;
+                None
+            }
             InputKind::Udp => {
                 self.ensure_ptp_running(new_cfg.ptp_port);
                 let node = new_cfg.default_node_id.clone();
                 let port = new_cfg.udp_port;
+                let (nack_tx, nack_rx) = mpsc::channel::<(std::net::SocketAddr, Vec<u8>)>(64);
+                *self.nack_tx.lock().unwrap() = Some(nack_tx);
                 let h = tokio::spawn(async move {
-                    run_udp_source(port, node, tx, stop_clone).await;
+                    run_udp_source(port, node, tx, nack_rx, stop_clone).await;
                 });
                 Some(ActiveSourceTask {
                     stop_flag,
@@ -272,6 +278,7 @@ impl AppState {
                 })
             }
             InputKind::Serial => {
+                *self.nack_tx.lock().unwrap() = None;
                 let dev = new_cfg.serial_device.clone();
                 let baud = new_cfg.serial_baud;
                 let node = new_cfg.default_node_id.clone();
@@ -288,6 +295,7 @@ impl AppState {
                 })
             }
             InputKind::Simulator => {
+                *self.nack_tx.lock().unwrap() = None;
                 let cfg_ref = Arc::clone(&self.source_config);
                 let room_ref = Arc::clone(&self.room_config);
                 let h = tokio::spawn(async move {
@@ -654,8 +662,10 @@ impl LevelSmoother {
 
 struct NodeRuntime {
     tracker: SequenceTracker,
+    peer_addr: Option<std::net::SocketAddr>,
     tdoa: TdoaEngine,
     mics_rings: [VecDeque<f32>; 3],
+    plc_cooldown_samples: usize,
     mic_meters: [ChannelHpMeter; 3],
     level_smoother: LevelSmoother,
     last_packet_at: Instant,
@@ -679,12 +689,14 @@ impl NodeRuntime {
     fn new(sr: u32) -> Self {
         Self {
             tracker: SequenceTracker::new(),
+            peer_addr: None,
             tdoa: TdoaEngine::new(sr),
             mics_rings: [
                 VecDeque::with_capacity(2048),
                 VecDeque::with_capacity(2048),
                 VecDeque::with_capacity(2048),
             ],
+            plc_cooldown_samples: 0,
             mic_meters: Default::default(),
             level_smoother: LevelSmoother::default(),
             last_packet_at: Instant::now() - Duration::from_secs(10),
@@ -706,46 +718,327 @@ impl NodeRuntime {
     }
 }
 
-async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<AudioPacket>) {
-    let mut nodes_rt: BTreeMap<String, NodeRuntime> = BTreeMap::new();
-    let mut dsp_engine = AudioDspEngine::new(32000, DspConfig::default());
-    let mut cur_sr = 32000_u32;
+struct SelectedNodePipe {
+    dsp_engine: AudioDspEngine,
+    cur_sr: u32,
+    disp_rings: [VecDeque<i16>; 4],
+    spectrum: SpectrumAnalyzer,
+    last_selected_seen: String,
+    last_dsp_metrics: DspMetrics,
+    pcm_bytes_buf: Vec<u8>,
+    auto_evidence_node: Option<String>,
+    last_auto_rec_at: Option<Instant>,
+}
 
-    let mut disp_rings: [VecDeque<i16>; 4] = [
-        VecDeque::with_capacity(1024),
-        VecDeque::with_capacity(1024),
-        VecDeque::with_capacity(1024),
-        VecDeque::with_capacity(1024),
+fn process_ordered_node_packet(
+    state: &Arc<AppState>,
+    rt: &mut NodeRuntime,
+    nid: &str,
+    p: AudioPacket,
+    now: Instant,
+    cur_selected: &str,
+    dsp_cfg: &DspConfig,
+    sel_pipe: &mut SelectedNodePipe,
+) {
+    let spl_offset = dsp_cfg.spl_offset_db;
+    if p.sample_rate >= 8000 && p.sample_rate != rt.sample_rate {
+        rt.sample_rate = p.sample_rate;
+    }
+    rt.last_packet_at = now;
+
+    let (r1, pk1, db1) = rt.mic_meters[0].process(&p.m1, rt.sample_rate);
+    let (r2, pk2, db2) = rt.mic_meters[1].process(&p.m2, rt.sample_rate);
+    let (r3, pk3, db3) = rt.mic_meters[2].process(&p.m3, rt.sample_rate);
+    rt.last_mics = [
+        MicMetrics { rms: r1, peak: pk1, dbfs: db1, clipped: pk1.abs() >= 32700 },
+        MicMetrics { rms: r2, peak: pk2, dbfs: db2, clipped: pk2.abs() >= 32700 },
+        MicMetrics { rms: r3, peak: pk3, dbfs: db3, clipped: pk3.abs() >= 32700 },
     ];
-    let mut spectrum = SpectrumAnalyzer::new();
+
+    let dt_s = (p.m1.len() as f64) / (rt.sample_rate.max(8000) as f64);
+    let pk_max = pk1.abs().max(pk2.abs()).max(pk3.abs());
+    let (rms, dbfs, spl_db, spl_peak_db, inst_spl, inst_pk_spl) =
+        rt.level_smoother
+            .update_level([r1, r2, r3], pk_max, spl_offset, dt_s);
+    rt.rms = rms;
+    rt.dbfs = dbfs;
+    rt.spl_db = spl_db;
+    rt.spl_peak_db = spl_peak_db;
+
+    rt.agg_spl_samples.push(inst_spl);
+    if inst_pk_spl > rt.agg_peak_spl {
+        rt.agg_peak_spl = inst_pk_spl;
+    }
+
+    // Alertas NR-15 com escalonamento imediato (Warning -> Critical) e cooldown de 60s
+    let cur_alert_level = if rt.spl_db >= 85.0 {
+        2
+    } else if rt.spl_db >= 82.0 {
+        1
+    } else {
+        0
+    };
+    if cur_alert_level == 0 {
+        if rt.spl_db < 80.0 {
+            rt.last_alert_level = 0;
+        }
+    } else {
+        let cooldown_ok = rt
+            .last_alert_at
+            .map(|t| now.duration_since(t) >= Duration::from_secs(60))
+            .unwrap_or(true);
+        if cur_alert_level > rt.last_alert_level || cooldown_ok {
+            rt.last_alert_at = Some(now);
+            rt.last_alert_level = cur_alert_level;
+            if cur_alert_level == 2 {
+                let auto_ok = sel_pipe
+                    .last_auto_rec_at
+                    .map(|t| now.duration_since(t) >= Duration::from_secs(60))
+                    .unwrap_or(true);
+                let mut auto_note = "";
+                if auto_ok {
+                    let mut rec = state.recorder.lock().unwrap();
+                    if !rec.status().active
+                        && rec
+                            .start_auto_evidence(rt.sample_rate.max(8000), 8.0, nid)
+                            .is_ok()
+                    {
+                        sel_pipe.auto_evidence_node = Some(nid.to_string());
+                        sel_pipe.last_auto_rec_at = Some(now);
+                        auto_note = " Evidência WAV (8s) gravada.";
+                    }
+                }
+                let msg = format!(
+                    "ALERTA NR-15: Limite de tolerância excedido ({:.1} dB(A) - ISO 45001)!{} Intervenção Imediata.",
+                    rt.spl_db, auto_note
+                );
+                state.db.save_alert(nid, "CRITICAL", rt.spl_db, &msg);
+            } else {
+                let msg = format!(
+                    "ATENÇÃO NR-15: Nível de Ação Atingido ({:.1} dB). Monitore a exposição.",
+                    rt.spl_db
+                );
+                state.db.save_alert(nid, "WARNING", rt.spl_db, &msg);
+            }
+        }
+    }
+
+    let m1_f: Vec<f32> = p.m1.iter().map(|&v| v as f32).collect();
+    let m2_f: Vec<f32> = p.m2.iter().map(|&v| v as f32).collect();
+    let m3_f: Vec<f32> = p.m3.iter().map(|&v| v as f32).collect();
+
+    push_ring_slice(&mut rt.mics_rings[0], &m1_f, 1024);
+    push_ring_slice(&mut rt.mics_rings[1], &m2_f, 1024);
+    push_ring_slice(&mut rt.mics_rings[2], &m3_f, 1024);
+
+    // Blindagem TDOA: pacotes PLC sintéticos não devem gerar ângulos falsos na triangulação
+    if p.is_plc {
+        rt.plc_cooldown_samples = 240;
+    } else if rt.plc_cooldown_samples > 0 {
+        rt.plc_cooldown_samples = rt.plc_cooldown_samples.saturating_sub(p.m1.len());
+    }
+
+    let noise_bins = sel_pipe.dsp_engine.normalized_noise_bins();
+    if rt.mics_rings[0].len() >= 1024 && !p.is_plc && rt.plc_cooldown_samples == 0 {
+        let v1: Vec<f32> = rt.mics_rings[0].iter().copied().collect();
+        let v2: Vec<f32> = rt.mics_rings[1].iter().copied().collect();
+        let v3: Vec<f32> = rt.mics_rings[2].iter().copied().collect();
+        let prev_active = rt.last_tdoa.active;
+        rt.last_tdoa = rt.tdoa.process_with_options(
+            &v1,
+            &v2,
+            &v3,
+            rt.sample_rate,
+            22.0,
+            dsp_cfg.doa_algorithm,
+            noise_bins.as_ref(),
+        );
+        if !prev_active && rt.last_tdoa.active {
+            rt.agg_events += 1;
+        }
+        let (dom_hz, bands) = analyze_node_spectrum(&v1, rt.sample_rate);
+        rt.dom_freq_hz = dom_hz;
+        rt.band_db = rt.level_smoother.update_bands(bands, spl_offset, dt_s);
+    }
+
+    // Se este pacote pertence ao nó selecionado na interface, roda DSP completo + áudio + WAV
+    if nid == cur_selected {
+        if p.sample_rate >= 8000 {
+            sel_pipe.cur_sr = p.sample_rate;
+        }
+        sel_pipe.dsp_engine.update_config(dsp_cfg.clone(), sel_pipe.cur_sr);
+        let processed = sel_pipe.dsp_engine.process_block(
+            &p.m1,
+            &p.m2,
+            &p.m3,
+            sel_pipe.cur_sr,
+            rt.last_tdoa.angle_deg,
+            rt.last_tdoa.confidence,
+        );
+        sel_pipe.last_dsp_metrics = processed.metrics;
+
+        push_ring_i16(&mut sel_pipe.disp_rings[0], &p.m1, 512);
+        push_ring_i16(&mut sel_pipe.disp_rings[1], &p.m2, 512);
+        push_ring_i16(&mut sel_pipe.disp_rings[2], &p.m3, 512);
+        push_ring_i16(&mut sel_pipe.disp_rings[3], &processed.mono, 512);
+
+        sel_pipe.spectrum.push_samples(&processed.mono);
+
+        let ch_flag: u8 = if processed.stereo.is_some() { 2 } else { 1 };
+        let pcm_out: &[i16] = processed.stereo.as_deref().unwrap_or(&processed.mono);
+
+        state.aplay.push_pcm(sel_pipe.cur_sr, ch_flag as u16, pcm_out);
+
+        {
+            let mut rec = state.recorder.lock().unwrap();
+            let st = rec.status();
+            let allow_selected = !st.auto_triggered
+                || sel_pipe.auto_evidence_node.as_deref() == Some(nid)
+                || sel_pipe.auto_evidence_node.is_none();
+            if allow_selected {
+                rec.push_block_with_seq(
+                    sel_pipe.cur_sr,
+                    nid,
+                    Some(p.seq),
+                    p.is_plc,
+                    &p.m1,
+                    &p.m2,
+                    &p.m3,
+                    &processed.mono,
+                );
+            }
+            if !rec.status().active {
+                sel_pipe.auto_evidence_node = None;
+            }
+        }
+
+        if state.audio_tx.receiver_count() > 0 {
+            sel_pipe.pcm_bytes_buf.clear();
+            sel_pipe.pcm_bytes_buf.extend_from_slice(&sel_pipe.cur_sr.to_le_bytes());
+            sel_pipe.pcm_bytes_buf.push(ch_flag);
+            sel_pipe.pcm_bytes_buf.push(0);
+            sel_pipe.pcm_bytes_buf.push(0);
+            sel_pipe.pcm_bytes_buf.push(0);
+            for &s in pcm_out {
+                sel_pipe.pcm_bytes_buf.extend_from_slice(&s.to_le_bytes());
+            }
+            let _ = state.audio_tx.send(sel_pipe.pcm_bytes_buf.clone());
+        }
+    } else if sel_pipe.auto_evidence_node.as_deref() == Some(nid) {
+        let mut rec = state.recorder.lock().unwrap();
+        rec.push_block_with_seq(
+            rt.sample_rate.max(8000),
+            nid,
+            Some(p.seq),
+            p.is_plc,
+            &p.m1,
+            &p.m2,
+            &p.m3,
+            &p.m1,
+        );
+        if !rec.status().active {
+            sel_pipe.auto_evidence_node = None;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_tracker_output(
+    state: &Arc<AppState>,
+    rt: &mut NodeRuntime,
+    nid: &str,
+    tr_out: TrackerOutput,
+    now: Instant,
+    cur_selected: &str,
+    dsp_cfg: &DspConfig,
+    sel_pipe: &mut SelectedNodePipe,
+) {
+    for p in tr_out.ordered {
+        process_ordered_node_packet(state, rt, nid, p, now, cur_selected, dsp_cfg, sel_pipe);
+    }
+    if !tr_out.late_recovered.is_empty() {
+        let mut rec = state.recorder.lock().unwrap();
+        if rec.status().active {
+            for lp in tr_out.late_recovered {
+                let n = lp.m1.len().min(lp.m2.len()).min(lp.m3.len());
+                let mut mono = Vec::with_capacity(n);
+                for i in 0..n {
+                    let avg = ((lp.m1[i] as i32) + (lp.m2[i] as i32) + (lp.m3[i] as i32)) / 3;
+                    mono.push(avg as i16);
+                }
+                rec.patch_late_block(nid, lp.seq, &lp.m1, &lp.m2, &lp.m3, &mono);
+            }
+        }
+    }
+    if !tr_out.nack_requests.is_empty() {
+        if let Some(peer) = rt.peer_addr {
+            if let Some(ref ntx) = *state.nack_tx.lock().unwrap() {
+                for (seq_start, bitmap) in tr_out.nack_requests {
+                    let bytes = build_bsnk_bytes(nid, seq_start, bitmap).to_vec();
+                    let _ = ntx.try_send((peer, bytes));
+                }
+            }
+        }
+    }
+}
+
+async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<InboundDatagram>) {
+    let mut nodes_rt: BTreeMap<String, NodeRuntime> = BTreeMap::new();
+    let mut sel_pipe = SelectedNodePipe {
+        dsp_engine: AudioDspEngine::new(32000, DspConfig::default()),
+        cur_sr: 32000_u32,
+        disp_rings: [
+            VecDeque::with_capacity(1024),
+            VecDeque::with_capacity(1024),
+            VecDeque::with_capacity(1024),
+            VecDeque::with_capacity(1024),
+        ],
+        spectrum: SpectrumAnalyzer::new(),
+        last_selected_seen: String::from("Nó A"),
+        last_dsp_metrics: DspMetrics::default(),
+        pcm_bytes_buf: Vec::<u8>::with_capacity(4096),
+        auto_evidence_node: None,
+        last_auto_rec_at: None,
+    };
 
     let pipeline_start = Instant::now();
     let mut last_telemetry = pipeline_start;
     let mut last_aggregation = pipeline_start;
     let mut triangulator = TriangulationTracker::new();
-    let mut last_selected_seen = String::from("Nó A");
-    let mut last_dsp_metrics = DspMetrics::default();
-    let mut pcm_bytes_buf = Vec::<u8>::with_capacity(4096);
-    let mut auto_evidence_node: Option<String> = None;
-    let mut last_auto_rec_at: Option<Instant> = None;
 
     loop {
-        let wait_res = tokio::time::timeout(Duration::from_millis(45), pkt_rx.recv()).await;
+        let wait_res = tokio::time::timeout(Duration::from_millis(12), pkt_rx.recv()).await;
         let now = Instant::now();
 
         let dsp_cfg = state.dsp_config.read().unwrap().clone();
-        let spl_offset = dsp_cfg.spl_offset_db;
 
         // Comandos de captura espectral aplicados ao engine DSP do nó selecionado
         if let Some(dur) = state.capture_noise_req.lock().unwrap().take() {
-            dsp_engine.start_noise_capture(dur);
+            sel_pipe.dsp_engine.start_noise_capture(dur);
         }
         if state.clear_noise_req.swap(false, Ordering::AcqRel) {
-            dsp_engine.clear_noise_profile();
+            sel_pipe.dsp_engine.clear_noise_profile();
         }
 
-        if let Ok(Some(pkt)) = wait_res {
-            let nid = pkt.node_id.clone();
+        let cur_selected = {
+            let sel = state.selected_node.read().unwrap();
+            if *sel != sel_pipe.last_selected_seen {
+                for r in &mut sel_pipe.disp_rings {
+                    r.clear();
+                }
+                sel_pipe.spectrum = SpectrumAnalyzer::new();
+                sel_pipe.last_selected_seen = sel.clone();
+            }
+            sel.clone()
+        };
+
+        if let Ok(Some(dgram)) = wait_res {
+            let (nid, sr_hint) = match &dgram.frame {
+                InboundFrame::Audio(p) | InboundFrame::Adpcm { pkt: p, .. } => {
+                    (p.node_id.clone(), p.sample_rate)
+                }
+                InboundFrame::Fec(f) => (f.node_id.clone(), f.sample_rate),
+            };
 
             // Se o nó ainda não estiver em room_config, adiciona automaticamente com posição padrão
             {
@@ -772,197 +1065,49 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Aud
                 }
             }
 
-            let cur_selected = {
-                let sel = state.selected_node.read().unwrap();
-                if *sel != last_selected_seen {
-                    for r in &mut disp_rings {
-                        r.clear();
-                    }
-                    spectrum = SpectrumAnalyzer::new();
-                    last_selected_seen = sel.clone();
-                }
-                sel.clone()
-            };
-
             let rt = nodes_rt
                 .entry(nid.clone())
-                .or_insert_with(|| NodeRuntime::new(pkt.sample_rate));
+                .or_insert_with(|| NodeRuntime::new(sr_hint));
+            if let Some(addr) = dgram.peer_addr {
+                rt.peer_addr = Some(addr);
+            } else if matches!(
+                dgram.frame,
+                InboundFrame::Audio(_) | InboundFrame::Adpcm { .. }
+            ) {
+                rt.peer_addr = None;
+            }
+            rt.tracker.set_nack_enabled(rt.peer_addr.is_some());
 
-            let packets = rt.tracker.push(pkt, now);
-            for p in packets {
-                if p.sample_rate >= 8000 && p.sample_rate != rt.sample_rate {
-                    rt.sample_rate = p.sample_rate;
-                }
-                rt.last_packet_at = now;
+            let tr_out = rt.tracker.push_frame(dgram.frame, now);
+            apply_tracker_output(
+                &state,
+                rt,
+                &nid,
+                tr_out,
+                now,
+                &cur_selected,
+                &dsp_cfg,
+                &mut sel_pipe,
+            );
+        }
 
-                let (r1, pk1, db1) = rt.mic_meters[0].process(&p.m1, rt.sample_rate);
-                let (r2, pk2, db2) = rt.mic_meters[1].process(&p.m2, rt.sample_rate);
-                let (r3, pk3, db3) = rt.mic_meters[2].process(&p.m3, rt.sample_rate);
-                rt.last_mics = [
-                    MicMetrics { rms: r1, peak: pk1, dbfs: db1, clipped: pk1.abs() >= 32700 },
-                    MicMetrics { rms: r2, peak: pk2, dbfs: db2, clipped: pk2.abs() >= 32700 },
-                    MicMetrics { rms: r3, peak: pk3, dbfs: db3, clipped: pk3.abs() >= 32700 },
-                ];
-
-                let dt_s = (p.m1.len() as f64) / (rt.sample_rate.max(8000) as f64);
-                let pk_max = pk1.abs().max(pk2.abs()).max(pk3.abs());
-                let (rms, dbfs, spl_db, spl_peak_db, inst_spl, inst_pk_spl) =
-                    rt.level_smoother
-                        .update_level([r1, r2, r3], pk_max, spl_offset, dt_s);
-                rt.rms = rms;
-                rt.dbfs = dbfs;
-                rt.spl_db = spl_db;
-                rt.spl_peak_db = spl_peak_db;
-
-                rt.agg_spl_samples.push(inst_spl);
-                if inst_pk_spl > rt.agg_peak_spl {
-                    rt.agg_peak_spl = inst_pk_spl;
-                }
-
-                // Alertas NR-15 com escalonamento imediato (Warning -> Critical) e cooldown de 60s
-                let cur_alert_level = if rt.spl_db >= 85.0 {
-                    2
-                } else if rt.spl_db >= 82.0 {
-                    1
-                } else {
-                    0
-                };
-                if cur_alert_level == 0 {
-                    if rt.spl_db < 80.0 {
-                        rt.last_alert_level = 0;
-                    }
-                } else {
-                    let cooldown_ok = rt
-                        .last_alert_at
-                        .map(|t| now.duration_since(t) >= Duration::from_secs(60))
-                        .unwrap_or(true);
-                    if cur_alert_level > rt.last_alert_level || cooldown_ok {
-                        rt.last_alert_at = Some(now);
-                        rt.last_alert_level = cur_alert_level;
-                        if cur_alert_level == 2 {
-                            let auto_ok = last_auto_rec_at
-                                .map(|t| now.duration_since(t) >= Duration::from_secs(60))
-                                .unwrap_or(true);
-                            let mut auto_note = "";
-                            if auto_ok {
-                                let mut rec = state.recorder.lock().unwrap();
-                                if !rec.status().active
-                                    && rec
-                                        .start_auto_evidence(rt.sample_rate.max(8000), 8.0, &nid)
-                                        .is_ok()
-                                {
-                                    auto_evidence_node = Some(nid.clone());
-                                    last_auto_rec_at = Some(now);
-                                    auto_note = " Evidência WAV (8s) gravada.";
-                                }
-                            }
-                            let msg = format!(
-                                "ALERTA NR-15: Limite de tolerância excedido ({:.1} dB(A) - ISO 45001)!{} Intervenção Imediata.",
-                                rt.spl_db, auto_note
-                            );
-                            state.db.save_alert(&nid, "CRITICAL", rt.spl_db, &msg);
-                        } else {
-                            let msg = format!(
-                                "ATENÇÃO NR-15: Nível de Ação Atingido ({:.1} dB). Monitore a exposição.",
-                                rt.spl_db
-                            );
-                            state.db.save_alert(&nid, "WARNING", rt.spl_db, &msg);
-                        }
-                    }
-                }
-
-                let m1_f: Vec<f32> = p.m1.iter().map(|&v| v as f32).collect();
-                let m2_f: Vec<f32> = p.m2.iter().map(|&v| v as f32).collect();
-                let m3_f: Vec<f32> = p.m3.iter().map(|&v| v as f32).collect();
-
-                push_ring_slice(&mut rt.mics_rings[0], &m1_f, 1024);
-                push_ring_slice(&mut rt.mics_rings[1], &m2_f, 1024);
-                push_ring_slice(&mut rt.mics_rings[2], &m3_f, 1024);
-
-                let noise_bins = dsp_engine.normalized_noise_bins();
-                if rt.mics_rings[0].len() >= 1024 {
-                    let v1: Vec<f32> = rt.mics_rings[0].iter().copied().collect();
-                    let v2: Vec<f32> = rt.mics_rings[1].iter().copied().collect();
-                    let v3: Vec<f32> = rt.mics_rings[2].iter().copied().collect();
-                    let prev_active = rt.last_tdoa.active;
-                    rt.last_tdoa = rt.tdoa.process_with_options(
-                        &v1,
-                        &v2,
-                        &v3,
-                        rt.sample_rate,
-                        22.0,
-                        dsp_cfg.doa_algorithm,
-                        noise_bins.as_ref(),
-                    );
-                    if !prev_active && rt.last_tdoa.active {
-                        rt.agg_events += 1;
-                    }
-                    let (dom_hz, bands) = analyze_node_spectrum(&v1, rt.sample_rate);
-                    rt.dom_freq_hz = dom_hz;
-                    rt.band_db = rt.level_smoother.update_bands(bands, spl_offset, dt_s);
-                }
-
-                // Se este pacote pertence ao nó selecionado na interface, roda DSP completo + áudio + WAV
-                if nid == cur_selected {
-                    if p.sample_rate >= 8000 {
-                        cur_sr = p.sample_rate;
-                    }
-                    dsp_engine.update_config(dsp_cfg.clone(), cur_sr);
-                    let processed = dsp_engine.process_block(
-                        &p.m1,
-                        &p.m2,
-                        &p.m3,
-                        cur_sr,
-                        rt.last_tdoa.angle_deg,
-                        rt.last_tdoa.confidence,
-                    );
-                    last_dsp_metrics = processed.metrics;
-
-                    push_ring_i16(&mut disp_rings[0], &p.m1, 512);
-                    push_ring_i16(&mut disp_rings[1], &p.m2, 512);
-                    push_ring_i16(&mut disp_rings[2], &p.m3, 512);
-                    push_ring_i16(&mut disp_rings[3], &processed.mono, 512);
-
-                    spectrum.push_samples(&processed.mono);
-
-                    let ch_flag: u8 = if processed.stereo.is_some() { 2 } else { 1 };
-                    let pcm_out: &[i16] = processed.stereo.as_deref().unwrap_or(&processed.mono);
-
-                    state.aplay.push_pcm(cur_sr, ch_flag as u16, pcm_out);
-
-                    {
-                        let mut rec = state.recorder.lock().unwrap();
-                        let st = rec.status();
-                        let allow_selected = !st.auto_triggered
-                            || auto_evidence_node.as_deref() == Some(nid.as_str())
-                            || auto_evidence_node.is_none();
-                        if allow_selected {
-                            rec.push_block(cur_sr, &p.m1, &p.m2, &p.m3, &processed.mono);
-                        }
-                        if !rec.status().active {
-                            auto_evidence_node = None;
-                        }
-                    }
-
-                    if state.audio_tx.receiver_count() > 0 {
-                        pcm_bytes_buf.clear();
-                        pcm_bytes_buf.extend_from_slice(&cur_sr.to_le_bytes());
-                        pcm_bytes_buf.push(ch_flag);
-                        pcm_bytes_buf.push(0);
-                        pcm_bytes_buf.push(0);
-                        pcm_bytes_buf.push(0);
-                        for &s in pcm_out {
-                            pcm_bytes_buf.extend_from_slice(&s.to_le_bytes());
-                        }
-                        let _ = state.audio_tx.send(pcm_bytes_buf.clone());
-                    }
-                } else if auto_evidence_node.as_deref() == Some(nid.as_str()) {
-                    let mut rec = state.recorder.lock().unwrap();
-                    rec.push_block(rt.sample_rate.max(8000), &p.m1, &p.m2, &p.m3, &p.m1);
-                    if !rec.status().active {
-                        auto_evidence_node = None;
-                    }
-                }
+        // Drena quaisquer nós cujo Jitter Buffer atingiu o limite de espera
+        for (nid, rt) in &mut nodes_rt {
+            let expired = rt.tracker.flush_expired_full(now);
+            if !expired.ordered.is_empty()
+                || !expired.late_recovered.is_empty()
+                || !expired.nack_requests.is_empty()
+            {
+                apply_tracker_output(
+                    &state,
+                    rt,
+                    nid,
+                    expired,
+                    now,
+                    &cur_selected,
+                    &dsp_cfg,
+                    &mut sel_pipe,
+                );
             }
         }
 
@@ -1137,17 +1282,17 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Aud
                     NetworkStats::default(),
                     Default::default(),
                     TdoaEstimate::default(),
-                    cur_sr,
+                    sel_pipe.cur_sr,
                 )
             };
 
-            let spectrum_db = spectrum.compute_bins_db().to_vec();
+            let spectrum_db = sel_pipe.spectrum.compute_bins_db().to_vec();
             let rec_status = {
                 let mut rec = state.recorder.lock().unwrap();
                 rec.check_auto_timeout();
                 let st = rec.status();
                 if !st.active {
-                    auto_evidence_node = None;
+                    sel_pipe.auto_evidence_node = None;
                 }
                 st
             };
@@ -1159,7 +1304,7 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Aud
                 nr15,
                 network: sel_stats,
                 mics: sel_mics,
-                dsp_metrics: last_dsp_metrics,
+                dsp_metrics: sel_pipe.last_dsp_metrics,
                 tdoa: TdoaTelemetry {
                     algorithm: sel_tdoa.algorithm,
                     angle_deg: sel_tdoa.angle_deg,
@@ -1178,13 +1323,13 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Aud
                     active: sel_tdoa.active,
                 },
                 waveform: WaveformPayload {
-                    m1: decimate_ring(&disp_rings[0], 256),
-                    m2: decimate_ring(&disp_rings[1], 256),
-                    m3: decimate_ring(&disp_rings[2], 256),
-                    processed: decimate_ring(&disp_rings[3], 256),
+                    m1: decimate_ring(&sel_pipe.disp_rings[0], 256),
+                    m2: decimate_ring(&sel_pipe.disp_rings[1], 256),
+                    m3: decimate_ring(&sel_pipe.disp_rings[2], 256),
+                    processed: decimate_ring(&sel_pipe.disp_rings[3], 256),
                 },
                 spectrum_db,
-                noise_spectrum_db: dsp_engine.noise_spectrum_db(),
+                noise_spectrum_db: sel_pipe.dsp_engine.noise_spectrum_db(),
                 nyquist_hz: (sel_sr as f64) * 0.5,
                 aplay_available: state.aplay.is_available(),
                 aplay_enabled: state.aplay.is_enabled(),
@@ -1705,7 +1850,7 @@ async fn main() {
         .unwrap_or_else(|| "Nó A".to_string());
     let db = Arc::new(NoiseDatabase::open(&db_path).expect("Falha ao inicializar SQLite backsense.db"));
 
-    let (pkt_tx, pkt_rx) = mpsc::channel::<AudioPacket>(128);
+    let (pkt_tx, pkt_rx) = mpsc::channel::<InboundDatagram>(128);
     let (telemetry_tx, _) = broadcast::channel::<String>(32);
     let (audio_tx, _) = broadcast::channel::<Vec<u8>>(64);
 
@@ -1722,6 +1867,7 @@ async fn main() {
         telemetry_tx,
         audio_tx,
         pkt_tx,
+        nack_tx: Mutex::new(None),
         active_source: Mutex::new(None),
         ptp_task: Mutex::new(None),
         latest_snapshot: RwLock::new(None),
@@ -1942,5 +2088,118 @@ mod tests {
         assert!(spl_sub < 66.0 && spl_1k >= 88.0);
         assert!(nr15_dose_8h_pct(spl_sub) < 10.0);
         assert!(nr15_dose_8h_pct(spl_1k) > 150.0);
+    }
+
+    #[test]
+    fn benchmark_etapa4_ima_adpcm_vs_pcm_tdoa_and_dba() {
+        use crate::protocol::{ima_adpcm_decode_channel, ima_adpcm_encode_channel};
+        use crate::tdoa::{arrival_times_for_angle, DoaAlgorithm};
+
+        const SR: u32 = 32000;
+        const BLK: usize = 240;
+        let test_angles = [-120.0_f64, -45.0, 0.0, 35.0, 140.0];
+        let snrs_db = [25.0_f64, 8.0_f64];
+        let amps = [4500.0_f64, 350.0_f64];
+
+        let mut max_doa_err_deg = 0.0_f64;
+        let mut sum_doa_err_deg = 0.0_f64;
+        let mut doa_cases = 0usize;
+        let mut max_dba_diff = 0.0_f64;
+
+        for &sig_amp in &amps {
+            for &snr_db in &snrs_db {
+                for &ang in &test_angles {
+                    let delays = arrival_times_for_angle(ang);
+                    let mut tdoa_pcm = TdoaEngine::new(SR);
+                    let mut tdoa_adpcm = TdoaEngine::new(SR);
+                    let mut meter_pcm = ChannelHpMeter::default();
+                    let mut meter_adpcm = ChannelHpMeter::default();
+                    let mut ring_pcm: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+                    let mut ring_adp: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+                    let mut state_pred = [0_i16; 3];
+                    let mut state_idx = [0_u8; 3];
+                    let mut rng_state = 0x1234_5678_9ABC_DEF0_u64;
+
+                    let noise_std = sig_amp / 10.0_f64.powf(snr_db / 20.0);
+
+                    // 16 blocos de 240 amostras = 3840 amostras (~120 ms de fala sintética)
+                    for blk_idx in 0..16usize {
+                        let mut ch_pcm = [vec![0_i16; BLK], vec![0_i16; BLK], vec![0_i16; BLK]];
+                        for i in 0..BLK {
+                            let t0 = ((blk_idx * BLK + i) as f64) / (SR as f64);
+                            for c in 0..3 {
+                                rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                                let u1 = (((rng_state >> 11) as f64) / ((1u64 << 53) as f64)).max(1e-9);
+                                rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                                let u2 = ((rng_state >> 11) as f64) / ((1u64 << 53) as f64);
+                                let g = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
+
+                                let t = t0 - delays[c];
+                                let voice = (0.55 * (2.0 * std::f64::consts::PI * 280.0 * t).sin()
+                                    + 0.40 * (2.0 * std::f64::consts::PI * 1150.0 * t).sin()
+                                    + 0.25 * (2.0 * std::f64::consts::PI * 2650.0 * t).sin())
+                                    * (0.4 + 0.6 * (2.0 * std::f64::consts::PI * 3.0 * t).sin().abs());
+                                ch_pcm[c][i] = (sig_amp * voice + noise_std * g).round().clamp(-32768.0, 32767.0) as i16;
+                            }
+                        }
+
+                        let mut ch_adp = [Vec::new(), Vec::new(), Vec::new()];
+                        for c in 0..3 {
+                            let init_p = state_pred[c];
+                            let init_i = state_idx[c];
+                            let (np, ni, packed) = ima_adpcm_encode_channel(&ch_pcm[c], init_p, init_i);
+                            ch_adp[c] = ima_adpcm_decode_channel(init_p, init_i, &packed, BLK);
+                            state_pred[c] = np;
+                            state_idx[c] = ni;
+                        }
+
+                        let (r_pcm, _, _) = meter_pcm.process(&ch_pcm[0], SR);
+                        let (r_adp, _, _) = meter_adpcm.process(&ch_adp[0], SR);
+                        if blk_idx >= 10 {
+                            let db_pcm = 20.0 * (r_pcm / 32768.0).max(1e-9).log10();
+                            let db_adp = 20.0 * (r_adp / 32768.0).max(1e-9).log10();
+                            max_dba_diff = max_dba_diff.max((db_pcm - db_adp).abs());
+                        }
+
+                        for c in 0..3 {
+                            ring_pcm[c].extend(ch_pcm[c].iter().map(|&v| v as f32));
+                            ring_adp[c].extend(ch_adp[c].iter().map(|&v| v as f32));
+                            if ring_pcm[c].len() > 1024 {
+                                let drop_n = ring_pcm[c].len() - 1024;
+                                ring_pcm[c].drain(0..drop_n);
+                                ring_adp[c].drain(0..drop_n);
+                            }
+                        }
+
+                        if ring_pcm[0].len() == 1024 {
+                            let e_pcm = tdoa_pcm.process_with_options(
+                                &ring_pcm[0], &ring_pcm[1], &ring_pcm[2], SR, 22.0, DoaAlgorithm::SrpPhat, None,
+                            );
+                            let e_adp = tdoa_adpcm.process_with_options(
+                                &ring_adp[0], &ring_adp[1], &ring_adp[2], SR, 22.0, DoaAlgorithm::SrpPhat, None,
+                            );
+                            if blk_idx >= 8 && e_pcm.active && e_adp.active {
+                                let mut d = (e_pcm.raw_angle_deg - e_adp.raw_angle_deg).abs();
+                                if d > 180.0 {
+                                    d = 360.0 - d;
+                                }
+                                max_doa_err_deg = max_doa_err_deg.max(d);
+                                sum_doa_err_deg += d;
+                                doa_cases += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mean_doa_err = if doa_cases > 0 { sum_doa_err_deg / (doa_cases as f64) } else { 999.0 };
+        println!(
+            "[BENCHMARK ETAPA 4 - IMA-ADPCM vs PCM] casos={} | erro DOA medio={:.3} deg (max={:.3} deg) | desvio max dB(A)={:.3} dB",
+            doa_cases, mean_doa_err, max_doa_err_deg, max_dba_diff
+        );
+        assert!(doa_cases >= 10, "Deveria avaliar casos validos");
+        assert!(mean_doa_err <= 1.0, "Gate DOA falhou: {:.3} deg > 1.0 deg", mean_doa_err);
+        assert!(max_dba_diff <= 0.3, "Gate dB(A) falhou: {:.3} dB > 0.3 dB", max_dba_diff);
     }
 }

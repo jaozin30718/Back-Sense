@@ -44,15 +44,43 @@ pub struct RecordingStatus {
     pub current_files: Vec<String>,
 }
 
+const WAV_PREWRITE_HOLD_BLOCKS: usize = 20; // ~150 ms a 32 kHz/240 am. para NACK fechar buracos
+
+struct PendingWavBlock {
+    node_id: String,
+    seq: Option<u32>,
+    is_plc: bool,
+    m1: Vec<i16>,
+    m2: Vec<i16>,
+    m3: Vec<i16>,
+    proc_mono: Vec<i16>,
+}
+
 struct ActiveWriters {
     sample_rate: u32,
     started_at: Instant,
     auto_stop_after: Option<Duration>,
     filenames: Vec<String>,
+    pending_blocks: VecDeque<PendingWavBlock>,
     w_m1: WavWriter<BufWriter<File>>,
     w_m2: WavWriter<BufWriter<File>>,
     w_m3: WavWriter<BufWriter<File>>,
     w_proc: WavWriter<BufWriter<File>>,
+}
+
+fn write_wav_block(w: &mut ActiveWriters, blk: &PendingWavBlock) {
+    for &s in &blk.m1 {
+        let _ = w.w_m1.write_sample(s);
+    }
+    for &s in &blk.m2 {
+        let _ = w.w_m2.write_sample(s);
+    }
+    for &s in &blk.m3 {
+        let _ = w.w_m3.write_sample(s);
+    }
+    for &s in &blk.proc_mono {
+        let _ = w.w_proc.write_sample(s);
+    }
 }
 
 /// Gravador streaming de 4 arquivos `.WAV` mono sincronizados (`M1`, `M2`, `M3` e `Processado`).
@@ -136,6 +164,7 @@ impl WavRecorder {
             started_at: Instant::now(),
             auto_stop_after,
             filenames: names.clone(),
+            pending_blocks: VecDeque::with_capacity(WAV_PREWRITE_HOLD_BLOCKS + 4),
             w_m1: create(&names[0])?,
             w_m2: create(&names[1])?,
             w_m3: create(&names[2])?,
@@ -147,7 +176,10 @@ impl WavRecorder {
     }
 
     pub fn stop(&mut self) -> RecordingStatus {
-        if let Some(w) = self.active.take() {
+        if let Some(mut w) = self.active.take() {
+            while let Some(blk) = w.pending_blocks.pop_front() {
+                write_wav_block(&mut w, &blk);
+            }
             let _ = w.w_m1.finalize();
             let _ = w.w_m2.finalize();
             let _ = w.w_m3.finalize();
@@ -169,7 +201,49 @@ impl WavRecorder {
         expired
     }
 
+    /// Substitui bloco PLC ainda no buffer de pré-escrita (~150 ms) por áudio recuperado tardiamente via NACK/FEC.
+    pub fn patch_late_block(
+        &mut self,
+        node_id: &str,
+        seq: u32,
+        m1: &[i16],
+        m2: &[i16],
+        m3: &[i16],
+        proc_mono: &[i16],
+    ) -> bool {
+        let Some(ref mut w) = self.active else {
+            return false;
+        };
+        for blk in &mut w.pending_blocks {
+            if blk.is_plc && blk.seq == Some(seq) && blk.node_id == node_id {
+                blk.m1 = m1.to_vec();
+                blk.m2 = m2.to_vec();
+                blk.m3 = m3.to_vec();
+                blk.proc_mono = proc_mono.to_vec();
+                blk.is_plc = false;
+                return true;
+            }
+        }
+        false
+    }
+
+    #[cfg(test)]
     pub fn push_block(&mut self, sample_rate: u32, m1: &[i16], m2: &[i16], m3: &[i16], proc_mono: &[i16]) {
+        self.push_block_with_seq(sample_rate, "", None, false, m1, m2, m3, proc_mono);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_block_with_seq(
+        &mut self,
+        sample_rate: u32,
+        node_id: &str,
+        seq: Option<u32>,
+        is_plc: bool,
+        m1: &[i16],
+        m2: &[i16],
+        m3: &[i16],
+        proc_mono: &[i16],
+    ) {
         if self.check_auto_timeout() {
             return;
         }
@@ -192,17 +266,20 @@ impl WavRecorder {
         }
 
         if let Some(ref mut w) = self.active {
-            for &s in m1 {
-                let _ = w.w_m1.write_sample(s);
-            }
-            for &s in m2 {
-                let _ = w.w_m2.write_sample(s);
-            }
-            for &s in m3 {
-                let _ = w.w_m3.write_sample(s);
-            }
-            for &s in proc_mono {
-                let _ = w.w_proc.write_sample(s);
+            w.pending_blocks.push_back(PendingWavBlock {
+                node_id: node_id.to_string(),
+                seq,
+                is_plc,
+                m1: m1.to_vec(),
+                m2: m2.to_vec(),
+                m3: m3.to_vec(),
+                proc_mono: proc_mono.to_vec(),
+            });
+            let hold = if seq.is_some() { WAV_PREWRITE_HOLD_BLOCKS } else { 0 };
+            while w.pending_blocks.len() > hold {
+                if let Some(front) = w.pending_blocks.pop_front() {
+                    write_wav_block(w, &front);
+                }
             }
         }
         let _ = self.check_auto_timeout();
@@ -562,6 +639,32 @@ mod tests {
         let listed = rec.list_files();
         assert_eq!(listed.len(), 4);
         assert!(listed.iter().all(|f| is_safe_wav_filename(&f.name)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_wav_recorder_patches_plc_block_from_late_nack() {
+        let dir = std::env::temp_dir().join(format!("detector_patch_wav_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut rec = WavRecorder::new(dir.clone());
+        rec.start(32000).unwrap();
+
+        let real_a = vec![100_i16; 240];
+        let plc_bad = vec![0_i16; 240];
+        let real_b = vec![7777_i16; 240];
+
+        rec.push_block_with_seq(32000, "Nó A", Some(10), false, &real_a, &real_a, &real_a, &real_a);
+        rec.push_block_with_seq(32000, "Nó A", Some(11), true, &plc_bad, &plc_bad, &plc_bad, &plc_bad);
+        assert!(rec.patch_late_block("Nó A", 11, &real_b, &real_b, &real_b, &real_b));
+
+        rec.stop();
+        let files = rec.list_files();
+        let m1_name = files.iter().find(|f| f.name.contains("_M1_topo")).unwrap();
+        let reader = hound::WavReader::open(dir.join(&m1_name.name)).unwrap();
+        let samples: Vec<i16> = reader.into_samples::<i16>().map(|s| s.unwrap()).collect();
+        assert_eq!(samples.len(), 480);
+        assert_eq!(&samples[..240], &[100_i16; 240][..]);
+        assert_eq!(&samples[240..], &[7777_i16; 240][..]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

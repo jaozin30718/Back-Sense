@@ -3,8 +3,10 @@
 //! Simulador Acústico Multi-Nó 2D no Galpão.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::fs;
+use std::net::SocketAddr;
 use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -19,8 +21,49 @@ pub const DET3_MAGIC: [u8; 4] = *b"DET3";
 pub const DET3_HEADER_SIZE: usize = 14;
 pub const DET4_MAGIC: [u8; 4] = *b"DET4";
 pub const DET4_HEADER_SIZE: usize = 15;
+pub const DET5_MAGIC: [u8; 4] = *b"DET5";
+pub const DET5_HEADER_SIZE: usize = 15;
+pub const FEC4_MAGIC: [u8; 4] = *b"FEC4";
+pub const FEC4_HEADER_SIZE: usize = 17;
 /// Formato legado AuraSpartial `<BIQQHH`: node(1) + frame(4) + ts0(8) + ts1(8) + n(2) + sr(2) = 25 bytes
 pub const LEGACY_HEADER_SIZE: usize = 25;
+
+#[derive(Debug, Clone)]
+pub struct FecPacket {
+    pub node_id: String,
+    pub inner_proto: u8,
+    pub group_len: u8,
+    pub base_seq: u32,
+    pub sample_rate: u32,
+    pub num_samples: usize,
+    pub xor_payload: Vec<u8>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum InboundFrame {
+    Audio(AudioPacket),
+    Adpcm {
+        pkt: AudioPacket,
+        raw_payload: Vec<u8>,
+    },
+    Fec(FecPacket),
+}
+
+#[derive(Debug, Clone)]
+pub struct InboundDatagram {
+    pub frame: InboundFrame,
+    pub peer_addr: Option<SocketAddr>,
+}
+
+impl From<AudioPacket> for InboundDatagram {
+    fn from(pkt: AudioPacket) -> Self {
+        Self {
+            frame: InboundFrame::Audio(pkt),
+            peer_addr: None,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AudioPacket {
@@ -117,6 +160,82 @@ pub fn parse_det3(buf: &[u8], source: &str, node_id: &str) -> Result<AudioPacket
     )
 }
 
+fn resolve_ascii_node(byte: u8, default_node_id: &str) -> String {
+    let ch = byte as char;
+    if ch.is_ascii_alphabetic() {
+        normalize_node_id(&ch.to_ascii_uppercase().to_string())
+    } else {
+        normalize_node_id(default_node_id)
+    }
+}
+
+/// Decodifica payload comprimido `DET5` (9 bytes de estados + 3 canais IMA-ADPCM empacotados).
+pub fn decode_det5_payload(
+    payload: &[u8],
+    num_samples: usize,
+) -> Result<(Vec<i16>, Vec<i16>, Vec<i16>), ParseError> {
+    let ch_bytes = (num_samples + 1) / 2;
+    let expected_len = 9 + ch_bytes * 3;
+    if payload.len() != expected_len {
+        return Err(ParseError::LengthMismatch);
+    }
+    let mut chans = [Vec::new(), Vec::new(), Vec::new()];
+    let mut off = 9;
+    for c in 0..3 {
+        let init_pred = i16::from_le_bytes([payload[c * 3], payload[c * 3 + 1]]);
+        let init_idx = payload[c * 3 + 2].min(88);
+        chans[c] = ima_adpcm_decode_channel(
+            init_pred,
+            init_idx,
+            &payload[off..off + ch_bytes],
+            num_samples,
+        );
+        off += ch_bytes;
+    }
+    let [m1, m2, m3] = chans;
+    Ok((m1, m2, m3))
+}
+
+/// Decodifica pacotes `DET5` (15 bytes com `node_id` ASCII `'A'..'Z'` + IMA-ADPCM 4:1)
+/// e retorna `(AudioPacket, payload_comprimido_raw)` para compatibilidade exata com `FEC4`.
+pub fn parse_det5_with_raw(
+    buf: &[u8],
+    source: &str,
+    default_node_id: &str,
+) -> Result<(AudioPacket, Vec<u8>), ParseError> {
+    if buf.len() < DET5_HEADER_SIZE {
+        return Err(ParseError::TooShort);
+    }
+    if buf[0..4] != DET5_MAGIC {
+        return Err(ParseError::UnknownProtocol);
+    }
+    let resolved_id = resolve_ascii_node(buf[4], default_node_id);
+    let seq = u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]]);
+    let sample_rate = u32::from_le_bytes([buf[9], buf[10], buf[11], buf[12]]);
+    let num_samples = u16::from_le_bytes([buf[13], buf[14]]) as usize;
+
+    if num_samples == 0 || num_samples > 2048 || sample_rate < 8000 || sample_rate > 192_000 {
+        return Err(ParseError::InvalidHeader);
+    }
+
+    let raw_payload = &buf[DET5_HEADER_SIZE..];
+    let (m1, m2, m3) = decode_det5_payload(raw_payload, num_samples)?;
+    Ok((
+        AudioPacket {
+            node_id: resolved_id,
+            seq,
+            sample_rate,
+            m1,
+            m2,
+            m3,
+            source: source.to_string(),
+            protocol: "DET5",
+            is_plc: false,
+        },
+        raw_payload.to_vec(),
+    ))
+}
+
 /// Decodifica pacotes `DET4` (15 bytes com `node_id` ASCII `'A'..'Z'` + PCM intercalado).
 pub fn parse_det4(
     buf: &[u8],
@@ -129,12 +248,7 @@ pub fn parse_det4(
     if buf[0..4] != DET4_MAGIC {
         return Err(ParseError::UnknownProtocol);
     }
-    let ch = buf[4] as char;
-    let resolved_id = if ch.is_ascii_alphabetic() {
-        normalize_node_id(&ch.to_ascii_uppercase().to_string())
-    } else {
-        normalize_node_id(default_node_id)
-    };
+    let resolved_id = resolve_ascii_node(buf[4], default_node_id);
     parse_det_payload(buf, DET4_HEADER_SIZE, 5, source, resolved_id, "DET4")
 }
 
@@ -175,13 +289,94 @@ pub fn parse_legacy_noisesense(buf: &[u8], source: &str) -> Result<AudioPacket, 
     })
 }
 
-/// Detecção automática do protocolo por pacote (`DET4`, `DET3` ou legado `AuraSpartial` 25 bytes).
+/// Decodifica pacote de paridade `FEC4` (17 bytes + XOR dos payloads do grupo).
+pub fn parse_fec4(
+    buf: &[u8],
+    source: &str,
+    default_node_id: &str,
+) -> Result<FecPacket, ParseError> {
+    if buf.len() < FEC4_HEADER_SIZE {
+        return Err(ParseError::TooShort);
+    }
+    if buf[0..4] != FEC4_MAGIC {
+        return Err(ParseError::UnknownProtocol);
+    }
+    let ch = buf[4] as char;
+    let node_id = if ch.is_ascii_alphabetic() {
+        normalize_node_id(&ch.to_ascii_uppercase().to_string())
+    } else {
+        normalize_node_id(default_node_id)
+    };
+    let inner_proto = buf[5];
+    let group_len = buf[6];
+    let base_seq = u32::from_le_bytes([buf[7], buf[8], buf[9], buf[10]]);
+    let sample_rate = u32::from_le_bytes([buf[11], buf[12], buf[13], buf[14]]);
+    let num_samples = u16::from_le_bytes([buf[15], buf[16]]) as usize;
+
+    if !(2..=8).contains(&group_len)
+        || num_samples == 0
+        || num_samples > 2048
+        || sample_rate < 8000
+        || sample_rate > 192_000
+    {
+        return Err(ParseError::InvalidHeader);
+    }
+
+    let xor_payload = &buf[FEC4_HEADER_SIZE..];
+    if inner_proto == 0 {
+        if xor_payload.len() != num_samples * 6 {
+            return Err(ParseError::LengthMismatch);
+        }
+    } else if inner_proto == 1 {
+        let ch_bytes = (num_samples + 1) / 2;
+        if xor_payload.len() != 9 + ch_bytes * 3 {
+            return Err(ParseError::LengthMismatch);
+        }
+    } else {
+        return Err(ParseError::InvalidHeader);
+    }
+
+    Ok(FecPacket {
+        node_id,
+        inner_proto,
+        group_len,
+        base_seq,
+        sample_rate,
+        num_samples,
+        xor_payload: xor_payload.to_vec(),
+        source: source.to_string(),
+    })
+}
+
+/// Detecção automática de datagrama UDP (`FEC4`, `DET5`, `DET4`, `DET3` ou legado `AuraSpartial` 25 bytes).
+pub fn parse_udp_frame(
+    buf: &[u8],
+    source: &str,
+    default_node_id: &str,
+) -> Result<InboundFrame, ParseError> {
+    if buf.len() >= 4 && buf[0..4] == FEC4_MAGIC {
+        Ok(InboundFrame::Fec(parse_fec4(buf, source, default_node_id)?))
+    } else if buf.len() >= 4 && buf[0..4] == DET5_MAGIC {
+        let (pkt, raw_payload) = parse_det5_with_raw(buf, source, default_node_id)?;
+        Ok(InboundFrame::Adpcm { pkt, raw_payload })
+    } else {
+        Ok(InboundFrame::Audio(parse_udp_packet(
+            buf,
+            source,
+            default_node_id,
+        )?))
+    }
+}
+
+/// Detecção automática de pacote de áudio (`DET5`, `DET4`, `DET3` ou legado `AuraSpartial` 25 bytes).
 pub fn parse_udp_packet(
     buf: &[u8],
     source: &str,
     default_node_id: &str,
 ) -> Result<AudioPacket, ParseError> {
-    if buf.len() >= 4 && buf[0..4] == DET4_MAGIC {
+    if buf.len() >= 4 && buf[0..4] == DET5_MAGIC {
+        parse_det5_with_raw(buf, source, default_node_id).map(|(p, _)| p)
+    } else if buf.len() >= 4 && buf[0..4] == DET4_MAGIC {
         parse_det4(buf, source, default_node_id)
     } else if buf.len() >= 4 && buf[0..4] == DET3_MAGIC {
         parse_det3(buf, source, default_node_id)
@@ -190,12 +385,166 @@ pub fn parse_udp_packet(
     }
 }
 
+pub const BSNK_MAGIC: [u8; 4] = *b"BSNK";
+pub const BSNK_PACKET_SIZE: usize = 10;
+
+pub fn node_id_to_ascii_byte(node_id: &str) -> u8 {
+    node_id
+        .chars()
+        .rev()
+        .find(|c| c.is_ascii_alphanumeric())
+        .unwrap_or('A')
+        .to_ascii_uppercase() as u8
+}
+
+/// Serializa datagrama de NACK seletivo `BSNK` (10 bytes: magic + node + seq_start + bitmap).
+pub fn build_bsnk_bytes(node_id: &str, seq_start: u32, bitmap: u8) -> [u8; BSNK_PACKET_SIZE] {
+    let mut out = [0u8; BSNK_PACKET_SIZE];
+    out[0..4].copy_from_slice(&BSNK_MAGIC);
+    out[4] = node_id_to_ascii_byte(node_id);
+    out[5..9].copy_from_slice(&seq_start.to_le_bytes());
+    out[9] = bitmap;
+    out
+}
+
+/// Decodifica datagrama de NACK seletivo `BSNK` -> `(node_ascii, seq_start, bitmap)`.
+#[cfg(test)]
+pub fn parse_bsnk_bytes(buf: &[u8]) -> Option<(u8, u32, u8)> {
+    if buf.len() < BSNK_PACKET_SIZE || buf[0..4] != BSNK_MAGIC {
+        return None;
+    }
+    let node_ascii = buf[4];
+    let seq_start = u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]]);
+    let bitmap = buf[9];
+    Some((node_ascii, seq_start, bitmap))
+}
+
+fn xor_interleaved_pcm(dst: &mut Vec<u8>, m1: &[i16], m2: &[i16], m3: &[i16]) {
+    let n = m1.len().min(m2.len()).min(m3.len());
+    let byte_len = n * 6;
+    if dst.len() != byte_len {
+        dst.resize(byte_len, 0);
+    }
+    for i in 0..n {
+        let b1 = m1[i].to_le_bytes();
+        let b2 = m2[i].to_le_bytes();
+        let b3 = m3[i].to_le_bytes();
+        let off = i * 6;
+        dst[off] ^= b1[0];
+        dst[off + 1] ^= b1[1];
+        dst[off + 2] ^= b2[0];
+        dst[off + 3] ^= b2[1];
+        dst[off + 4] ^= b3[0];
+        dst[off + 5] ^= b3[1];
+    }
+}
+
+const IMA_INDEX_TABLE: [i8; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+const IMA_STEP_TABLE: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+#[inline]
+fn ima_step_decode(nibble: u8, predictor: &mut i32, index: &mut i32) -> i16 {
+    let step = IMA_STEP_TABLE[*index as usize];
+    let mut diff = step >> 3;
+    if (nibble & 4) != 0 {
+        diff += step;
+    }
+    if (nibble & 2) != 0 {
+        diff += step >> 1;
+    }
+    if (nibble & 1) != 0 {
+        diff += step >> 2;
+    }
+    if (nibble & 8) != 0 {
+        *predictor -= diff;
+    } else {
+        *predictor += diff;
+    }
+    *predictor = (*predictor).clamp(-32768, 32767);
+    *index = (*index + IMA_INDEX_TABLE[(nibble & 0x0f) as usize] as i32).clamp(0, 88);
+    *predictor as i16
+}
+
+/// Codifica um canal `i16` em IMA-ADPCM 4:1 com estado inicial `(predictor, step_index)` no bloco.
+#[cfg(test)]
+pub fn ima_adpcm_encode_channel(samples: &[i16], init_pred: i16, init_idx: u8) -> (i16, u8, Vec<u8>) {
+    if samples.is_empty() {
+        return (init_pred, init_idx.min(88), Vec::new());
+    }
+    let mut predictor = init_pred as i32;
+    let mut index = (init_idx as i32).clamp(0, 88);
+    let mut packed = Vec::with_capacity((samples.len() + 1) / 2);
+
+    for pair in samples.chunks(2) {
+        let mut byte = 0u8;
+        for (pos, &s) in pair.iter().enumerate() {
+            let step = IMA_STEP_TABLE[index as usize];
+            let mut diff = (s as i32) - predictor;
+            let mut nibble = 0u8;
+            if diff < 0 {
+                nibble |= 8;
+                diff = -diff;
+            }
+            if diff >= step {
+                nibble |= 4;
+                diff -= step;
+            }
+            if diff >= (step >> 1) {
+                nibble |= 2;
+                diff -= step >> 1;
+            }
+            if diff >= (step >> 2) {
+                nibble |= 1;
+            }
+            let _ = ima_step_decode(nibble, &mut predictor, &mut index);
+            if pos == 0 {
+                byte |= nibble & 0x0f;
+            } else {
+                byte |= (nibble & 0x0f) << 4;
+            }
+        }
+        packed.push(byte);
+    }
+    (predictor as i16, index as u8, packed)
+}
+
+/// Decodifica um bloco IMA-ADPCM autocontido de volta para `num_samples` amostras `i16`.
+pub fn ima_adpcm_decode_channel(
+    init_pred: i16,
+    init_idx: u8,
+    packed: &[u8],
+    num_samples: usize,
+) -> Vec<i16> {
+    let mut out = Vec::with_capacity(num_samples);
+    let mut predictor = init_pred as i32;
+    let mut index = (init_idx as i32).clamp(0, 88);
+    for &byte in packed {
+        if out.len() < num_samples {
+            out.push(ima_step_decode(byte & 0x0f, &mut predictor, &mut index));
+        }
+        if out.len() < num_samples {
+            out.push(ima_step_decode((byte >> 4) & 0x0f, &mut predictor, &mut index));
+        }
+    }
+    out
+}
+
 /// Estatísticas de saúde da conexão de entrada por nó/agregada.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct NetworkStats {
     pub packets_rx: u64,
     pub packets_lost: u64,
     pub packets_ooo: u64,
+    pub packets_reordered: u64,
+    pub fec_recovered: u64,
+    pub nack_sent: u64,
+    pub nack_recovered: u64,
     pub plc_generated: u64,
     pub loss_pct: f64,
     pub jitter_ms: f64,
@@ -206,17 +555,87 @@ pub struct NetworkStats {
     pub connected: bool,
 }
 
-/// Rastreador de sequência e gerador de PLC (Packet Loss Concealment).
+const DEFAULT_JITTER_HOLD_PACKETS: usize = 5;
+const DEFAULT_JITTER_HOLD_TIMEOUT: Duration = Duration::from_millis(45);
+const MAX_PLC_GAP_PACKETS: usize = 4;
+const DEFAULT_FEC_GROUP_LEN: u8 = 4;
+const LATE_RECOVERY_WINDOW_PACKETS: u64 = 24;
+const NACK_RETRY_COOLDOWN: Duration = Duration::from_millis(40);
+const NACK_MAX_ATTEMPTS: u8 = 2;
+
+struct BufferedPacket {
+    pkt: AudioPacket,
+    arrived_at: Instant,
+}
+
+struct FecGroupSlot {
+    group_len: u8,
+    inner_proto: u8,
+    sample_rate: u32,
+    num_samples: usize,
+    node_id: String,
+    source: String,
+    protocol: &'static str,
+    audio_mask: u8,
+    xor_audio: Vec<u8>,
+    fec_payload: Option<Vec<u8>>,
+    recovered: bool,
+}
+
+impl FecGroupSlot {
+    fn new(node_id: String, source: String, sr: u32, n: usize, group_len: u8) -> Self {
+        Self {
+            group_len,
+            inner_proto: 0,
+            sample_rate: sr,
+            num_samples: n,
+            node_id,
+            source,
+            protocol: "DET4+FEC",
+            audio_mask: 0,
+            xor_audio: vec![0u8; n * 6],
+            fec_payload: None,
+            recovered: false,
+        }
+    }
+}
+
+struct NackEntry {
+    attempts: u8,
+    last_sent: Option<Instant>,
+}
+
+#[derive(Debug, Default)]
+pub struct TrackerOutput {
+    pub ordered: Vec<AudioPacket>,
+    pub late_recovered: Vec<AudioPacket>,
+    pub nack_requests: Vec<(u32, u8)>,
+}
+
+/// Rastreador de sequência com Jitter Buffer, FEC XOR (`FEC4`), NACK Seletivo (`BSNK`) e PLC bidirecional.
 pub struct SequenceTracker {
-    last_seq: Option<u32>,
+    next_expected: Option<u64>,
+    reorder_buf: BTreeMap<u64, BufferedPacket>,
+    fec_groups: BTreeMap<u64, FecGroupSlot>,
+    recent_plc_seqs: BTreeMap<u64, Instant>,
+    nack_pending: BTreeMap<u64, NackEntry>,
+    nack_enabled: bool,
+    jitter_hold_packets: usize,
+    jitter_hold_timeout: Duration,
     last_arrival: Option<Instant>,
     avg_interval_ms: f64,
     jitter_ms: f64,
     packets_rx: u64,
     packets_lost: u64,
     packets_ooo: u64,
+    packets_reordered: u64,
+    fec_recovered: u64,
+    nack_sent: u64,
+    nack_recovered: u64,
     plc_generated: u64,
     last_tail: [i16; 3],
+    last_block: [Vec<i16>; 3],
+    last_node_id: String,
     last_num_samples: usize,
     last_sample_rate: u32,
     last_source: String,
@@ -229,15 +648,28 @@ pub struct SequenceTracker {
 impl SequenceTracker {
     pub fn new() -> Self {
         Self {
-            last_seq: None,
+            next_expected: None,
+            reorder_buf: BTreeMap::new(),
+            fec_groups: BTreeMap::new(),
+            recent_plc_seqs: BTreeMap::new(),
+            nack_pending: BTreeMap::new(),
+            nack_enabled: true,
+            jitter_hold_packets: DEFAULT_JITTER_HOLD_PACKETS,
+            jitter_hold_timeout: DEFAULT_JITTER_HOLD_TIMEOUT,
             last_arrival: None,
             avg_interval_ms: 7.5,
             jitter_ms: 0.0,
             packets_rx: 0,
             packets_lost: 0,
             packets_ooo: 0,
+            packets_reordered: 0,
+            fec_recovered: 0,
+            nack_sent: 0,
+            nack_recovered: 0,
             plc_generated: 0,
             last_tail: [0; 3],
+            last_block: [Vec::new(), Vec::new(), Vec::new()],
+            last_node_id: String::from("Nó A"),
             last_num_samples: 240,
             last_sample_rate: 32000,
             last_source: String::from("Aguardando"),
@@ -248,7 +680,96 @@ impl SequenceTracker {
         }
     }
 
-    pub fn push(&mut self, pkt: AudioPacket, now: Instant) -> Vec<AudioPacket> {
+    pub fn set_nack_enabled(&mut self, enabled: bool) {
+        self.nack_enabled = enabled;
+    }
+
+    /// Atualiza o histórico de borda apenas quando um pacote real é entregue em ordem.
+    fn record_emitted_real(&mut self, pkt: &AudioPacket) {
+        if let (Some(&s1), Some(&s2), Some(&s3)) = (pkt.m1.last(), pkt.m2.last(), pkt.m3.last()) {
+            self.last_tail = [s1, s2, s3];
+        }
+        self.last_block = [pkt.m1.clone(), pkt.m2.clone(), pkt.m3.clone()];
+        self.last_node_id = pkt.node_id.clone();
+        self.last_num_samples = pkt.m1.len();
+        self.last_sample_rate = pkt.sample_rate;
+        self.last_source = pkt.source.clone();
+        self.last_protocol = pkt.protocol.to_string();
+    }
+
+    /// Sintetiza 1 bloco PLC usando crossfade espelhado bidirecional quando o bloco seguinte existe no buffer.
+    fn synthesize_plc_packet(
+        &self,
+        seq_u32: u32,
+        gap_index: usize,
+        gap_total: usize,
+        next_pkt: Option<&AudioPacket>,
+    ) -> AudioPacket {
+        let n = self.last_num_samples.max(1);
+        let prev_vecs = [&self.last_block[0], &self.last_block[1], &self.last_block[2]];
+        let next_vecs = next_pkt.map(|p| [&p.m1, &p.m2, &p.m3]);
+        let total_samples = (gap_total.max(1) * n) as f64;
+
+        let mut ch_out = [
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+        ];
+
+        for c in 0..3 {
+            let prev = prev_vecs[c];
+            let prev_len = prev.len();
+            for i in 0..n {
+                let global_step = gap_index * n + i;
+                let sample_prev = if prev_len > 0 {
+                    let idx_rev = global_step % prev_len;
+                    prev[prev_len - 1 - idx_rev] as f64
+                } else {
+                    self.last_tail[c] as f64
+                };
+
+                let val = if let Some(nv) = next_vecs {
+                    let next = nv[c];
+                    let next_len = next.len();
+                    let rem_from_end = (gap_total * n).saturating_sub(1).saturating_sub(global_step);
+                    let sample_next = if next_len > 0 {
+                        next[rem_from_end % next_len] as f64
+                    } else {
+                        sample_prev
+                    };
+                    let u = ((global_step as f64) + 0.5) / total_samples;
+                    let w_prev = 0.5 * (1.0 + (PI * u).cos());
+                    let w_next = 1.0 - w_prev;
+                    let center_atten = if gap_total >= 3 {
+                        1.0 - 0.35 * (PI * u).sin()
+                    } else {
+                        1.0
+                    };
+                    (w_prev * sample_prev + w_next * sample_next) * center_atten
+                } else {
+                    sample_prev * (-0.012 * (global_step as f64)).exp()
+                };
+
+                ch_out[c].push(val.round().clamp(-32768.0, 32767.0) as i16);
+            }
+        }
+
+        let [m1, m2, m3] = ch_out;
+        let proto = next_pkt.map(|p| p.protocol).unwrap_or("DET4");
+        AudioPacket {
+            node_id: self.last_node_id.clone(),
+            seq: seq_u32,
+            sample_rate: self.last_sample_rate,
+            m1,
+            m2,
+            m3,
+            source: self.last_source.clone(),
+            protocol: proto,
+            is_plc: true,
+        }
+    }
+
+    fn note_arrival_timing(&mut self, now: Instant) {
         if let Some(prev_t) = self.last_arrival {
             let dt_ms = now.duration_since(prev_t).as_secs_f64() * 1000.0;
             let diff = (dt_ms - self.avg_interval_ms).abs();
@@ -256,69 +777,6 @@ impl SequenceTracker {
             self.avg_interval_ms = 0.9 * self.avg_interval_ms + 0.1 * dt_ms.min(100.0);
         }
         self.last_arrival = Some(now);
-
-        let mut out = Vec::with_capacity(5);
-
-        if let Some(prev_seq) = self.last_seq {
-            let source_changed =
-                self.last_source != "Aguardando" && self.last_source != pkt.source;
-            let delta = pkt.seq.wrapping_sub(prev_seq);
-            if source_changed || delta > 500 {
-                // Ressincroniza sequência ao trocar de fonte ou após reinício/salto longo de contador no ESP32
-                self.last_seq = Some(pkt.seq);
-            } else if delta == 0 || delta > 0x8000_0000 {
-                if pkt.seq < 16 && prev_seq > 100 {
-                    self.last_seq = Some(pkt.seq);
-                } else {
-                    self.packets_ooo += 1;
-                    return out;
-                }
-            } else if delta > 1 {
-                let missed = (delta - 1) as u64;
-                self.packets_lost += missed;
-                if missed <= 4 && self.last_num_samples > 0 {
-                    for g in 0..missed {
-                        let n = self.last_num_samples;
-                        let mut m1 = Vec::with_capacity(n);
-                        let mut m2 = Vec::with_capacity(n);
-                        let mut m3 = Vec::with_capacity(n);
-                        for i in 0..n {
-                            let step = (g as usize) * n + i;
-                            let decay = (-0.015 * (step as f64)).exp();
-                            m1.push(((self.last_tail[0] as f64) * decay).round() as i16);
-                            m2.push(((self.last_tail[1] as f64) * decay).round() as i16);
-                            m3.push(((self.last_tail[2] as f64) * decay).round() as i16);
-                        }
-                        self.plc_generated += 1;
-                        out.push(AudioPacket {
-                            node_id: pkt.node_id.clone(),
-                            seq: prev_seq.wrapping_add((g + 1) as u32),
-                            sample_rate: self.last_sample_rate,
-                            m1,
-                            m2,
-                            m3,
-                            source: self.last_source.clone(),
-                            protocol: pkt.protocol,
-                            is_plc: true,
-                        });
-                    }
-                }
-                self.last_seq = Some(pkt.seq);
-            } else {
-                self.last_seq = Some(pkt.seq);
-            }
-        } else {
-            self.last_seq = Some(pkt.seq);
-        }
-
-        if let (Some(&s1), Some(&s2), Some(&s3)) = (pkt.m1.last(), pkt.m2.last(), pkt.m3.last()) {
-            self.last_tail = [s1, s2, s3];
-        }
-        self.last_num_samples = pkt.m1.len();
-        self.last_sample_rate = pkt.sample_rate;
-        self.last_source = pkt.source.clone();
-        self.last_protocol = pkt.protocol.to_string();
-
         self.packets_rx += 1;
         self.pps_count += 1;
         let win_dt = now.duration_since(self.pps_window_start).as_secs_f64();
@@ -327,9 +785,391 @@ impl SequenceTracker {
             self.pps_count = 0;
             self.pps_window_start = now;
         }
+    }
 
-        out.push(pkt);
+    fn trim_fec_and_nack_history(&mut self, expected: u64) {
+        let min_keep = expected.saturating_sub(LATE_RECOVERY_WINDOW_PACKETS);
+        while let Some(&k) = self.fec_groups.keys().next() {
+            if k + 8 < min_keep || self.fec_groups.len() > 8 {
+                self.fec_groups.remove(&k);
+            } else {
+                break;
+            }
+        }
+        while let Some(&k) = self.recent_plc_seqs.keys().next() {
+            if k < min_keep {
+                self.recent_plc_seqs.remove(&k);
+            } else {
+                break;
+            }
+        }
+        while let Some(&k) = self.nack_pending.keys().next() {
+            if k < min_keep {
+                self.nack_pending.remove(&k);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn try_recover_fec_group(&mut self, base_seq64: u64) -> Option<(u64, AudioPacket)> {
+        let slot = self.fec_groups.get_mut(&base_seq64)?;
+        if slot.recovered || slot.fec_payload.is_none() || (slot.inner_proto > 1) {
+            return None;
+        }
+        let full_mask = ((1u16 << slot.group_len) - 1) as u8;
+        let missing_mask = full_mask & !slot.audio_mask;
+        if missing_mask.count_ones() != 1 {
+            return None;
+        }
+        let missing_idx = missing_mask.trailing_zeros() as u64;
+        let fec_bytes = slot.fec_payload.as_ref()?;
+        if fec_bytes.len() != slot.xor_audio.len() || slot.num_samples == 0 {
+            return None;
+        }
+
+        let mut recovered_raw = vec![0u8; fec_bytes.len()];
+        for i in 0..fec_bytes.len() {
+            recovered_raw[i] = slot.xor_audio[i] ^ fec_bytes[i];
+        }
+        let (m1, m2, m3) = if slot.inner_proto == 1 {
+            decode_det5_payload(&recovered_raw, slot.num_samples).ok()?
+        } else {
+            unpack_interleaved_pcm(&recovered_raw, slot.num_samples)
+        };
+        slot.recovered = true;
+        slot.audio_mask |= missing_mask;
+
+        let missing_seq64 = base_seq64 + missing_idx;
+        let pkt = AudioPacket {
+            node_id: slot.node_id.clone(),
+            seq: missing_seq64 as u32,
+            sample_rate: slot.sample_rate,
+            m1,
+            m2,
+            m3,
+            source: slot.source.clone(),
+            protocol: slot.protocol,
+            is_plc: false,
+        };
+        Some((missing_seq64, pkt))
+    }
+
+    fn register_audio_in_fec(
+        &mut self,
+        seq64: u64,
+        pkt: &AudioPacket,
+        raw_adpcm: Option<&[u8]>,
+    ) -> Option<(u64, AudioPacket)> {
+        if pkt.m1.is_empty() {
+            return None;
+        }
+        let gl = self
+            .fec_groups
+            .iter()
+            .find(|(&b, s)| seq64 >= b && seq64 < b + (s.group_len as u64))
+            .map(|(&b, s)| (b, s.group_len))
+            .unwrap_or((seq64 & !((DEFAULT_FEC_GROUP_LEN as u64) - 1), DEFAULT_FEC_GROUP_LEN));
+
+        let base_seq64 = gl.0;
+        let group_len = gl.1;
+        let idx = (seq64 - base_seq64) as u8;
+        if idx >= group_len {
+            return None;
+        }
+
+        let slot = self.fec_groups.entry(base_seq64).or_insert_with(|| {
+            FecGroupSlot::new(
+                pkt.node_id.clone(),
+                pkt.source.clone(),
+                pkt.sample_rate,
+                pkt.m1.len(),
+                group_len,
+            )
+        });
+        let bit = 1u8 << idx;
+        if (slot.audio_mask & bit) == 0 && slot.num_samples == pkt.m1.len() {
+            if let Some(raw) = raw_adpcm {
+                if slot.audio_mask == 0 {
+                    slot.inner_proto = 1;
+                    slot.xor_audio.resize(raw.len(), 0);
+                }
+                if slot.inner_proto == 1 && slot.xor_audio.len() == raw.len() {
+                    for i in 0..raw.len() {
+                        slot.xor_audio[i] ^= raw[i];
+                    }
+                    slot.audio_mask |= bit;
+                    slot.sample_rate = pkt.sample_rate;
+                    slot.protocol = pkt.protocol;
+                    return self.try_recover_fec_group(base_seq64);
+                }
+            } else {
+                xor_interleaved_pcm(&mut slot.xor_audio, &pkt.m1, &pkt.m2, &pkt.m3);
+                slot.audio_mask |= bit;
+                slot.sample_rate = pkt.sample_rate;
+                slot.protocol = pkt.protocol;
+                return self.try_recover_fec_group(base_seq64);
+            }
+        }
+        None
+    }
+
+    fn deliver_recovered_or_real(
+        &mut self,
+        seq64: u64,
+        pkt: AudioPacket,
+        now: Instant,
+        from_fec: bool,
+        out: &mut TrackerOutput,
+    ) {
+        let Some(expected) = self.next_expected else {
+            return;
+        };
+        let was_nacked = self.nack_pending.remove(&seq64).is_some();
+        if seq64 >= expected {
+            if !self.reorder_buf.contains_key(&seq64) {
+                if from_fec {
+                    self.fec_recovered += 1;
+                }
+                if was_nacked {
+                    self.nack_recovered += 1;
+                }
+                self.reorder_buf.insert(
+                    seq64,
+                    BufferedPacket {
+                        pkt,
+                        arrived_at: now,
+                    },
+                );
+            }
+        } else if self.recent_plc_seqs.remove(&seq64).is_some() || was_nacked {
+            if from_fec {
+                self.fec_recovered += 1;
+            } else {
+                self.nack_recovered += 1;
+            }
+            out.late_recovered.push(pkt);
+        } else if !from_fec {
+            self.packets_ooo += 1;
+        }
+    }
+
+    fn drain_ready(&mut self, now: Instant, force_gap: bool, out: &mut TrackerOutput) {
+        while let Some(expected) = self.next_expected {
+            if let Some(entry) = self.reorder_buf.remove(&expected) {
+                self.nack_pending.remove(&expected);
+                self.record_emitted_real(&entry.pkt);
+                out.ordered.push(entry.pkt);
+                self.next_expected = Some(expected + 1);
+                continue;
+            }
+
+            let Some((&first_key, first_entry)) = self.reorder_buf.iter().next() else {
+                break;
+            };
+            let last_key = self
+                .reorder_buf
+                .keys()
+                .next_back()
+                .copied()
+                .unwrap_or(first_key);
+            let span = (last_key.saturating_sub(expected) + 1) as usize;
+            let waited = now.saturating_duration_since(first_entry.arrived_at);
+
+            if !force_gap && span <= self.jitter_hold_packets && waited < self.jitter_hold_timeout {
+                break;
+            }
+
+            let gap = first_key.saturating_sub(expected) as usize;
+            self.packets_lost += gap as u64;
+            let next_ref = self.reorder_buf.get(&first_key).map(|e| &e.pkt);
+            for g in 0..gap {
+                let lost_seq64 = expected + (g as u64);
+                self.recent_plc_seqs.insert(lost_seq64, now);
+                if self.nack_enabled && gap <= 12 {
+                    self.nack_pending.entry(lost_seq64).or_insert(NackEntry {
+                        attempts: 0,
+                        last_sent: None,
+                    });
+                }
+                if gap <= MAX_PLC_GAP_PACKETS && self.last_num_samples > 0 {
+                    let plc_pkt =
+                        self.synthesize_plc_packet(lost_seq64 as u32, g, gap, next_ref);
+                    self.plc_generated += 1;
+                    out.ordered.push(plc_pkt);
+                }
+            }
+            self.next_expected = Some(first_key);
+        }
+
+        if let Some(expected) = self.next_expected {
+            self.collect_pending_nacks(now, out);
+            self.trim_fec_and_nack_history(expected);
+        }
+    }
+
+    fn collect_pending_nacks(&mut self, now: Instant, out: &mut TrackerOutput) {
+        if !self.nack_enabled || self.nack_pending.is_empty() {
+            return;
+        }
+        let mut to_request: Vec<u64> = Vec::new();
+        for (&seq64, st) in &mut self.nack_pending {
+            let due = match st.last_sent {
+                None => true,
+                Some(t) => st.attempts < NACK_MAX_ATTEMPTS && now.saturating_duration_since(t) >= NACK_RETRY_COOLDOWN,
+            };
+            if due {
+                st.attempts += 1;
+                st.last_sent = Some(now);
+                to_request.push(seq64);
+            }
+        }
+        let mut i = 0;
+        while i < to_request.len() {
+            let start = to_request[i];
+            let mut bitmap = 0u8;
+            while i < to_request.len() && to_request[i] < start + 8 {
+                let bit = (to_request[i] - start) as u8;
+                bitmap |= 1 << bit;
+                i += 1;
+            }
+            if bitmap != 0 {
+                self.nack_sent += 1;
+                out.nack_requests.push((start as u32, bitmap));
+            }
+        }
+    }
+
+    /// Drena pacotes prontos em ordem ou cujo tempo/span de Jitter Buffer já expirou.
+    pub fn flush_expired_full(&mut self, now: Instant) -> TrackerOutput {
+        let mut out = TrackerOutput::default();
+        self.drain_ready(now, false, &mut out);
         out
+    }
+
+    #[cfg(test)]
+    pub fn flush_expired(&mut self, now: Instant) -> Vec<AudioPacket> {
+        self.flush_expired_full(now).ordered
+    }
+
+    fn handle_inbound_audio(
+        &mut self,
+        pkt: AudioPacket,
+        raw_adpcm: Option<Vec<u8>>,
+        now: Instant,
+        out: &mut TrackerOutput,
+    ) {
+        self.note_arrival_timing(now);
+
+        let source_changed = self.last_source != "Aguardando" && self.last_source != pkt.source;
+
+        if self.next_expected.is_none() || source_changed {
+            self.reorder_buf.clear();
+            self.fec_groups.clear();
+            self.recent_plc_seqs.clear();
+            self.nack_pending.clear();
+            let seq64 = pkt.seq as u64;
+            self.next_expected = Some(seq64 + 1);
+            let _ = self.register_audio_in_fec(seq64, &pkt, raw_adpcm.as_deref());
+            self.record_emitted_real(&pkt);
+            out.ordered.push(pkt);
+            return;
+        }
+
+        let expected = self.next_expected.unwrap();
+        let diff = pkt.seq.wrapping_sub(expected as u32) as i32 as i64;
+
+        if diff > 500 || (pkt.seq < 16 && (expected as u32) > 100 && diff.abs() > 500) {
+            self.drain_ready(now, true, out);
+            self.reorder_buf.clear();
+            self.fec_groups.clear();
+            self.recent_plc_seqs.clear();
+            self.nack_pending.clear();
+            let seq64 = pkt.seq as u64;
+            self.next_expected = Some(seq64 + 1);
+            let _ = self.register_audio_in_fec(seq64, &pkt, raw_adpcm.as_deref());
+            self.record_emitted_real(&pkt);
+            out.ordered.push(pkt);
+            return;
+        }
+
+        let seq64_i = expected as i64 + diff;
+        if seq64_i < 0 {
+            self.packets_ooo += 1;
+            return;
+        }
+        let seq64 = seq64_i as u64;
+
+        if let Some((rec_seq64, rec_pkt)) =
+            self.register_audio_in_fec(seq64, &pkt, raw_adpcm.as_deref())
+        {
+            self.deliver_recovered_or_real(rec_seq64, rec_pkt, now, true, out);
+        }
+
+        if diff == 0 && !self.reorder_buf.is_empty() {
+            self.packets_reordered += 1;
+        }
+        self.deliver_recovered_or_real(seq64, pkt, now, false, out);
+        self.drain_ready(now, false, out);
+    }
+
+    pub fn push_frame(&mut self, frame: InboundFrame, now: Instant) -> TrackerOutput {
+        let mut out = TrackerOutput::default();
+        match frame {
+            InboundFrame::Audio(pkt) => {
+                self.handle_inbound_audio(pkt, None, now, &mut out);
+                out
+            }
+            InboundFrame::Adpcm { pkt, raw_payload } => {
+                self.handle_inbound_audio(pkt, Some(raw_payload), now, &mut out);
+                out
+            }
+            InboundFrame::Fec(fec) => {
+                let Some(expected) = self.next_expected else {
+                    return out;
+                };
+                if fec.inner_proto > 1 || fec.num_samples == 0 {
+                    return out;
+                }
+                let diff = fec.base_seq.wrapping_sub(expected as u32) as i32 as i64;
+                let base_i = expected as i64 + diff;
+                if base_i < 0 || diff.abs() > 500 {
+                    return out;
+                }
+                let base_seq64 = base_i as u64;
+                let min_keep = expected.saturating_sub(LATE_RECOVERY_WINDOW_PACKETS);
+                if base_seq64 + (fec.group_len as u64) <= min_keep {
+                    return out;
+                }
+
+                let slot = self.fec_groups.entry(base_seq64).or_insert_with(|| {
+                    FecGroupSlot::new(
+                        fec.node_id.clone(),
+                        fec.source.clone(),
+                        fec.sample_rate,
+                        fec.num_samples,
+                        fec.group_len,
+                    )
+                });
+                slot.group_len = fec.group_len;
+                slot.sample_rate = fec.sample_rate;
+                slot.num_samples = fec.num_samples;
+                slot.inner_proto = fec.inner_proto;
+                slot.protocol = if fec.inner_proto == 1 { "DET5" } else { "DET4" };
+                slot.fec_payload = Some(fec.xor_payload);
+
+                if let Some((rec_seq64, rec_pkt)) = self.try_recover_fec_group(base_seq64) {
+                    self.deliver_recovered_or_real(rec_seq64, rec_pkt, now, true, &mut out);
+                    self.drain_ready(now, false, &mut out);
+                }
+                out
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn push(&mut self, pkt: AudioPacket, now: Instant) -> Vec<AudioPacket> {
+        self.push_frame(InboundFrame::Audio(pkt), now).ordered
     }
 
     pub fn stats(&self, now: Instant) -> NetworkStats {
@@ -347,6 +1187,10 @@ impl SequenceTracker {
             packets_rx: self.packets_rx,
             packets_lost: self.packets_lost,
             packets_ooo: self.packets_ooo,
+            packets_reordered: self.packets_reordered,
+            fec_recovered: self.fec_recovered,
+            nack_sent: self.nack_sent,
+            nack_recovered: self.nack_recovered,
             plc_generated: self.plc_generated,
             loss_pct,
             jitter_ms: self.jitter_ms,
@@ -429,11 +1273,12 @@ pub fn list_serial_ports() -> Vec<String> {
     ports
 }
 
-/// Servidor UDP Dual-Protocolo (`DET3` + `AuraSpartial 25B`).
+/// Servidor UDP Multi-Protocolo (`DET4` + `FEC4` + `DET3` + `AuraSpartial 25B`) com canal de NACK seletivo.
 pub async fn run_udp_source(
     port: u16,
     default_node_id: String,
-    tx: mpsc::Sender<AudioPacket>,
+    tx: mpsc::Sender<InboundDatagram>,
+    mut nack_rx: mpsc::Receiver<(SocketAddr, Vec<u8>)>,
     stop: Arc<AtomicBool>,
 ) {
     let addr = format!("0.0.0.0:{}", port);
@@ -458,22 +1303,34 @@ pub async fn run_udp_source(
     }
 
     println!(
-        "[UDP] Escutando DET3 + Aura25B (padrão '{}') em {}",
+        "[UDP] Escutando DET4/FEC4 + DET3 + Aura25B (padrão '{}') em {}",
         default_node_id, addr
     );
     let mut buf = [0u8; 8192];
     while !stop.load(Ordering::Relaxed) {
-        match tokio::time::timeout(Duration::from_millis(200), socket.recv_from(&mut buf)).await {
-            Ok(Ok((len, peer))) => {
-                if let Ok(pkt) = parse_udp_packet(&buf[..len], &peer.ip().to_string(), &default_node_id) {
-                    let _ = tx.try_send(pkt);
+        tokio::select! {
+            recv_res = tokio::time::timeout(Duration::from_millis(120), socket.recv_from(&mut buf)) => {
+                match recv_res {
+                    Ok(Ok((len, peer))) => {
+                        if let Ok(frame) = parse_udp_frame(&buf[..len], &peer.ip().to_string(), &default_node_id) {
+                            let _ = tx.try_send(InboundDatagram {
+                                frame,
+                                peer_addr: Some(peer),
+                            });
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        eprintln!("[UDP] Erro de leitura: {}", e);
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(_) => continue,
                 }
             }
-            Ok(Err(e)) => {
-                eprintln!("[UDP] Erro de leitura: {}", e);
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            maybe_nack = nack_rx.recv() => {
+                if let Some((peer, payload)) = maybe_nack {
+                    let _ = socket.send_to(&payload, peer).await;
+                }
             }
-            Err(_) => continue,
         }
     }
     println!("[UDP] Receptor encerrado.");
@@ -566,7 +1423,7 @@ pub fn run_serial_source_blocking(
     device: String,
     baud: u32,
     node_id: String,
-    tx: mpsc::Sender<AudioPacket>,
+    tx: mpsc::Sender<InboundDatagram>,
     stop: Arc<AtomicBool>,
 ) {
     let c_path = match std::ffi::CString::new(device.as_str()) {
@@ -626,36 +1483,43 @@ pub fn run_serial_source_blocking(
         ring.rotate_left(1);
         ring[3] = byte[0];
         let is_det4 = ring == DET4_MAGIC;
-        if ring != DET3_MAGIC && !is_det4 {
+        let is_det5 = ring == DET5_MAGIC;
+        if ring != DET3_MAGIC && !is_det4 && !is_det5 {
             continue;
         }
-        let hdr_size = if is_det4 { DET4_HEADER_SIZE } else { DET3_HEADER_SIZE };
-        let magic = if is_det4 { DET4_MAGIC } else { DET3_MAGIC };
+        let hdr_size = if is_det4 || is_det5 { DET4_HEADER_SIZE } else { DET3_HEADER_SIZE };
+        let magic = ring;
 
         let mut hdr_rest = [0u8; DET4_HEADER_SIZE - 4];
         if !read_exact_poll(guard.0, &mut hdr_rest[..hdr_size - 4], &stop) {
             continue;
         }
-        let samp_off = if is_det4 { 9 } else { 8 };
+        let samp_off = if is_det4 || is_det5 { 9 } else { 8 };
         let n_samp = u16::from_le_bytes([hdr_rest[samp_off], hdr_rest[samp_off + 1]]) as usize;
         if n_samp == 0 || n_samp > 2048 {
             continue;
         }
-        let pcm_len = n_samp * 6;
-        pkt_buf.resize(hdr_size + pcm_len, 0);
+        let payload_len = if is_det5 {
+            9 + ((n_samp + 1) / 2) * 3
+        } else {
+            n_samp * 6
+        };
+        pkt_buf.resize(hdr_size + payload_len, 0);
         pkt_buf[0..4].copy_from_slice(&magic);
         pkt_buf[4..hdr_size].copy_from_slice(&hdr_rest[..hdr_size - 4]);
         if !read_exact_poll(guard.0, &mut pkt_buf[hdr_size..], &stop) {
             continue;
         }
 
-        let parsed = if is_det4 {
+        let parsed = if is_det5 {
+            parse_det5_with_raw(&pkt_buf, &src_label, &node_id).map(|(p, _)| p)
+        } else if is_det4 {
             parse_det4(&pkt_buf, &src_label, &node_id)
         } else {
             parse_det3(&pkt_buf, &src_label, &node_id)
         };
         if let Ok(pkt) = parsed {
-            let _ = tx.try_send(pkt);
+            let _ = tx.try_send(InboundDatagram::from(pkt));
         }
     }
     println!("[Serial] Leitor encerrado.");
@@ -684,7 +1548,7 @@ impl FastRng {
 pub async fn run_simulator_source(
     cfg_state: Arc<RwLock<SourceConfig>>,
     room_state: Arc<RwLock<RoomConfig>>,
-    tx: mpsc::Sender<AudioPacket>,
+    tx: mpsc::Sender<InboundDatagram>,
     stop: Arc<AtomicBool>,
 ) {
     const SR: u32 = 32000;
@@ -798,7 +1662,7 @@ pub async fn run_simulator_source(
                 protocol: "Sim2D",
                 is_plc: false,
             };
-            let _ = tx.try_send(pkt);
+            let _ = tx.try_send(InboundDatagram::from(pkt));
         }
 
         sample_cursor += N as u64;
@@ -889,11 +1753,106 @@ mod tests {
             is_plc: false,
         };
         let r3 = tracker.push(p3, t0 + Duration::from_millis(22));
-        assert_eq!(r3.len(), 3);
-        assert!(r3[0].is_plc);
-        assert!(r3[1].is_plc);
-        assert!(!r3[2].is_plc);
-        assert_eq!(tracker.stats(t0 + Duration::from_millis(22)).packets_lost, 2);
+        // Dentro da janela do Jitter Buffer (span=3 <= 4, waited < 45 ms), segura p3 aguardando 11 e 12
+        assert_eq!(r3.len(), 0);
+
+        // Após expirar o timeout do Jitter Buffer, drena 11 (PLC), 12 (PLC) e 13 (Real)
+        let r_flush = tracker.flush_expired(t0 + Duration::from_millis(75));
+        assert_eq!(r_flush.len(), 3);
+        assert_eq!(r_flush[0].seq, 11);
+        assert!(r_flush[0].is_plc);
+        assert_eq!(r_flush[1].seq, 12);
+        assert!(r_flush[1].is_plc);
+        assert_eq!(r_flush[2].seq, 13);
+        assert!(!r_flush[2].is_plc);
+        assert_eq!(tracker.stats(t0 + Duration::from_millis(75)).packets_lost, 2);
+    }
+
+    #[test]
+    fn test_jitter_buffer_reorders_out_of_order_without_loss() {
+        let mut tracker = SequenceTracker::new();
+        let t0 = Instant::now();
+        let mk = |seq: u32, val: i16| AudioPacket {
+            node_id: "Nó A".into(),
+            seq,
+            sample_rate: 32000,
+            m1: vec![val; 240],
+            m2: vec![val; 240],
+            m3: vec![val; 240],
+            source: "udp".into(),
+            protocol: "DET4",
+            is_plc: false,
+        };
+
+        assert_eq!(tracker.push(mk(10, 100), t0).len(), 1);
+        // Chegam 12 e 13 antes de 11 (reordenamento Wi-Fi)
+        assert_eq!(tracker.push(mk(12, 120), t0 + Duration::from_millis(8)).len(), 0);
+        assert_eq!(tracker.push(mk(13, 130), t0 + Duration::from_millis(15)).len(), 0);
+
+        // 11 chega atrasado dentro da janela (< 45 ms) e libera 11, 12, 13 em ordem estrita
+        let out = tracker.push(mk(11, 110), t0 + Duration::from_millis(20));
+        let seqs: Vec<u32> = out.iter().map(|p| p.seq).collect();
+        assert_eq!(seqs, vec![11, 12, 13]);
+        assert!(out.iter().all(|p| !p.is_plc));
+
+        let st = tracker.stats(t0 + Duration::from_millis(20));
+        assert_eq!(st.packets_lost, 0);
+        assert_eq!(st.packets_reordered, 1);
+        assert_eq!(st.plc_generated, 0);
+    }
+
+    #[test]
+    fn test_bidirectional_plc_preserves_continuity_and_wraparound() {
+        let mut tracker = SequenceTracker::new();
+        let t0 = Instant::now();
+        let mk_sine = |seq: u32| -> AudioPacket {
+            let mut m = Vec::with_capacity(240);
+            for i in 0..240 {
+                let s = (12000.0 * (2.0 * PI * 400.0 * (i as f64) / 32000.0).sin()) as i16;
+                m.push(s);
+            }
+            AudioPacket {
+                node_id: "Nó A".into(),
+                seq,
+                sample_rate: 32000,
+                m1: m.clone(),
+                m2: m.clone(),
+                m3: m,
+                source: "udp".into(),
+                protocol: "DET4",
+                is_plc: false,
+            }
+        };
+
+        // Testa também transição exata através do wrap-around de u32::MAX -> 0 -> 1 -> 2
+        let s0 = u32::MAX - 1;
+        let s1 = u32::MAX; // perdido
+        let s2 = 0;
+        let s3 = 1;
+
+        assert_eq!(tracker.push(mk_sine(s0), t0).len(), 1);
+        let _ = s1;
+        assert_eq!(tracker.push(mk_sine(s2), t0 + Duration::from_millis(15)).len(), 0);
+        assert_eq!(tracker.push(mk_sine(s3), t0 + Duration::from_millis(22)).len(), 0);
+
+        let out = tracker.flush_expired(t0 + Duration::from_millis(70));
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].seq, u32::MAX);
+        assert!(out[0].is_plc);
+        assert_eq!(out[1].seq, 0);
+        assert!(!out[1].is_plc);
+        assert_eq!(out[2].seq, 1);
+        assert!(!out[2].is_plc);
+
+        // Verifica que o PLC bidirecional preservou energia RMS (não zerou no meio)
+        let mid_rms = (out[0]
+            .m1
+            .iter()
+            .map(|&v| (v as f64) * (v as f64))
+            .sum::<f64>()
+            / 240.0)
+            .sqrt();
+        assert!(mid_rms > 5000.0, "PLC bidirecional deveria preservar energia RMS (obtido {:.1})", mid_rms);
     }
 
     #[test]
@@ -915,6 +1874,255 @@ mod tests {
         assert_eq!(pkt.seq, 99);
         assert_eq!(pkt.m1, vec![10, -10]);
         assert_eq!(pkt.m3, vec![30, -30]);
+    }
+
+    fn build_fec4_for_packets(pkts: &[&AudioPacket], base_seq: u32) -> FecPacket {
+        let n = pkts[0].m1.len();
+        let mut xor_payload = vec![0u8; n * 6];
+        for p in pkts {
+            xor_interleaved_pcm(&mut xor_payload, &p.m1, &p.m2, &p.m3);
+        }
+        FecPacket {
+            node_id: pkts[0].node_id.clone(),
+            inner_proto: 0,
+            group_len: pkts.len() as u8,
+            base_seq,
+            sample_rate: pkts[0].sample_rate,
+            num_samples: n,
+            xor_payload,
+            source: pkts[0].source.clone(),
+        }
+    }
+
+    fn serialize_fec4_bytes(fec: &FecPacket) -> Vec<u8> {
+        let mut out = Vec::with_capacity(FEC4_HEADER_SIZE + fec.xor_payload.len());
+        out.extend_from_slice(&FEC4_MAGIC);
+        out.push(node_id_to_ascii_byte(&fec.node_id));
+        out.push(fec.inner_proto);
+        out.push(fec.group_len);
+        out.extend_from_slice(&fec.base_seq.to_le_bytes());
+        out.extend_from_slice(&fec.sample_rate.to_le_bytes());
+        out.extend_from_slice(&(fec.num_samples as u16).to_le_bytes());
+        out.extend_from_slice(&fec.xor_payload);
+        out
+    }
+
+    #[test]
+    fn test_fec4_recovers_any_single_lost_packet_bit_exact() {
+        let mk_pkt = |seq: u32| -> AudioPacket {
+            let mut m1 = Vec::with_capacity(240);
+            let mut m2 = Vec::with_capacity(240);
+            let mut m3 = Vec::with_capacity(240);
+            for i in 0..240 {
+                let s = ((seq as i32 * 313 + i as i32 * 97) % 15000) as i16;
+                m1.push(s);
+                m2.push(-s / 2);
+                m3.push(s / 3);
+            }
+            AudioPacket {
+                node_id: "Nó B".into(),
+                seq,
+                sample_rate: 32000,
+                m1,
+                m2,
+                m3,
+                source: "192.168.0.60".into(),
+                protocol: "DET4",
+                is_plc: false,
+            }
+        };
+
+        // Testa perda em todas as 4 posições possíveis (0, 1, 2, 3) do grupo [12..15]
+        for drop_idx in 0..4usize {
+            let mut tracker = SequenceTracker::new();
+            let t0 = Instant::now();
+            // Ancoragem inicial no seq 11
+            assert_eq!(tracker.push(mk_pkt(11), t0).len(), 1);
+
+            let p12 = mk_pkt(12);
+            let p13 = mk_pkt(13);
+            let p14 = mk_pkt(14);
+            let p15 = mk_pkt(15);
+            let group = [&p12, &p13, &p14, &p15];
+
+            let fec = build_fec4_for_packets(&group, 12);
+            let fec_raw = serialize_fec4_bytes(&fec);
+            let parsed_fec = match parse_udp_frame(&fec_raw, "192.168.0.60", "Nó A").unwrap() {
+                InboundFrame::Fec(f) => f,
+                _ => panic!("Esperava frame FEC4"),
+            };
+
+            let mut delivered: Vec<AudioPacket> = Vec::new();
+            for (idx, p) in group.iter().enumerate() {
+                if idx != drop_idx {
+                    let res = tracker.push_frame(
+                        InboundFrame::Audio((*p).clone()),
+                        t0 + Duration::from_millis(8 * (idx as u64 + 1)),
+                    );
+                    delivered.extend(res.ordered);
+                }
+            }
+            let res_fec = tracker.push_frame(
+                InboundFrame::Fec(parsed_fec),
+                t0 + Duration::from_millis(35),
+            );
+            delivered.extend(res_fec.ordered);
+
+            assert_eq!(delivered.len(), 4, "Posição perdida {} deve recuperar grupo completo", drop_idx);
+            for (idx, p) in delivered.iter().enumerate() {
+                assert_eq!(p.seq, 12 + idx as u32);
+                assert!(!p.is_plc);
+                assert_eq!(p.m1, group[idx].m1, "Bit-exact M1 na posição {}", idx);
+                assert_eq!(p.m2, group[idx].m2, "Bit-exact M2 na posição {}", idx);
+                assert_eq!(p.m3, group[idx].m3, "Bit-exact M3 na posição {}", idx);
+            }
+            let st = tracker.stats(t0 + Duration::from_millis(35));
+            assert_eq!(st.fec_recovered, 1);
+            assert_eq!(st.packets_lost, 0);
+        }
+    }
+
+    #[test]
+    fn test_bsnk_nack_requests_and_late_recovery_for_burst_loss() {
+        let mk_pkt = |seq: u32| -> AudioPacket {
+            AudioPacket {
+                node_id: "Nó A".into(),
+                seq,
+                sample_rate: 32000,
+                m1: vec![(seq as i16) * 100; 240],
+                m2: vec![(seq as i16) * 50; 240],
+                m3: vec![-(seq as i16) * 25; 240],
+                source: "192.168.0.50".into(),
+                protocol: "DET4",
+                is_plc: false,
+            }
+        };
+
+        let mut tracker = SequenceTracker::new();
+        let t0 = Instant::now();
+        assert_eq!(tracker.push(mk_pkt(10), t0).len(), 1);
+
+        // Rajada: perdem-se 11 e 12 simultaneamente; chegam 13 e FEC4 (FEC não consegue resolver 2 perdas)
+        assert!(tracker
+            .push_frame(InboundFrame::Audio(mk_pkt(13)), t0 + Duration::from_millis(22))
+            .ordered
+            .is_empty());
+
+        // Expira após timeout de Jitter Buffer: emite PLC e gera pedido NACK BSNK cobrindo seq 11 e 12
+        let exp = tracker.flush_expired_full(t0 + Duration::from_millis(75));
+        assert_eq!(exp.ordered.len(), 3);
+        assert!(exp.ordered[0].is_plc && exp.ordered[1].is_plc && !exp.ordered[2].is_plc);
+        assert_eq!(exp.nack_requests, vec![(11, 0b0000_0011)]);
+
+        let raw_bsnk = build_bsnk_bytes("Nó A", exp.nack_requests[0].0, exp.nack_requests[0].1);
+        assert_eq!(parse_bsnk_bytes(&raw_bsnk), Some((b'A', 11, 0b0000_0011)));
+
+        // Cooldown impede flood imediato em menos de 40 ms
+        let again = tracker.flush_expired_full(t0 + Duration::from_millis(85));
+        assert!(again.nack_requests.is_empty());
+
+        // Retransmissão tardia de 11 e 12 chega aos 95 ms -> sai em `late_recovered` para consertar WAV!
+        let r11 = tracker.push_frame(InboundFrame::Audio(mk_pkt(11)), t0 + Duration::from_millis(95));
+        let r12 = tracker.push_frame(InboundFrame::Audio(mk_pkt(12)), t0 + Duration::from_millis(96));
+        assert_eq!(r11.late_recovered.len(), 1);
+        assert_eq!(r11.late_recovered[0].seq, 11);
+        assert_eq!(r12.late_recovered.len(), 1);
+        assert_eq!(r12.late_recovered[0].seq, 12);
+
+        let st = tracker.stats(t0 + Duration::from_millis(96));
+        assert_eq!(st.nack_sent, 1);
+        assert_eq!(st.nack_recovered, 2);
+    }
+
+    #[test]
+    fn test_det5_adpcm_with_fec4_and_bsnk() {
+        let mut pred_st = [0_i16; 3];
+        let mut idx_st = [0_u8; 3];
+        let mut build_det5 = |seq: u32| -> Vec<u8> {
+            let mut m = [Vec::with_capacity(240), Vec::with_capacity(240), Vec::with_capacity(240)];
+            for i in 0..240 {
+                let t = ((seq * 240 + i) as f64) / 32000.0;
+                m[0].push((3000.0 * (2.0 * PI * 440.0 * t).sin()) as i16);
+                m[1].push((3000.0 * (2.0 * PI * 660.0 * t).sin()) as i16);
+                m[2].push((3000.0 * (2.0 * PI * 880.0 * t).sin()) as i16);
+            }
+            let mut buf = Vec::with_capacity(15 + 9 + 360);
+            buf.extend_from_slice(&DET5_MAGIC);
+            buf.push(b'A');
+            buf.extend_from_slice(&seq.to_le_bytes());
+            buf.extend_from_slice(&32000_u32.to_le_bytes());
+            buf.extend_from_slice(&240_u16.to_le_bytes());
+            let mut body = Vec::new();
+            let mut chan_packed = Vec::new();
+            for c in 0..3 {
+                body.extend_from_slice(&pred_st[c].to_le_bytes());
+                body.push(idx_st[c]);
+                let (np, ni, packed) = ima_adpcm_encode_channel(&m[c], pred_st[c], idx_st[c]);
+                pred_st[c] = np;
+                idx_st[c] = ni;
+                chan_packed.extend_from_slice(&packed);
+            }
+            buf.extend_from_slice(&body);
+            buf.extend_from_slice(&chan_packed);
+            buf
+        };
+
+        let p3 = build_det5(3);
+        let p4 = build_det5(4);
+        let p5 = build_det5(5);
+        let p6 = build_det5(6);
+        let p7 = build_det5(7);
+        assert_eq!(p4.len(), 384);
+
+        let mut xor_body = vec![0u8; 369];
+        for pkt in [&p4, &p5, &p6, &p7] {
+            for (i, &b) in pkt[15..].iter().enumerate() {
+                xor_body[i] ^= b;
+            }
+        }
+        let fec = FecPacket {
+            node_id: "Nó A".into(),
+            inner_proto: 1,
+            group_len: 4,
+            base_seq: 4,
+            sample_rate: 32000,
+            num_samples: 240,
+            xor_payload: xor_body,
+            source: "192.168.0.50".into(),
+        };
+        let fec_bytes = serialize_fec4_bytes(&fec);
+        let parsed_fec = parse_udp_frame(&fec_bytes, "192.168.0.50", "Nó A").unwrap();
+
+        let mut tracker = SequenceTracker::new();
+        let t0 = Instant::now();
+        assert_eq!(
+            tracker
+                .push_frame(parse_udp_frame(&p3, "192.168.0.50", "Nó A").unwrap(), t0)
+                .ordered
+                .len(),
+            1
+        );
+
+        let f4 = parse_udp_frame(&p4, "192.168.0.50", "Nó A").unwrap();
+        // Simula perda de seq 5
+        let f6 = parse_udp_frame(&p6, "192.168.0.50", "Nó A").unwrap();
+        let f7 = parse_udp_frame(&p7, "192.168.0.50", "Nó A").unwrap();
+
+        let expected_p5 = parse_udp_packet(&p5, "192.168.0.50", "Nó A").unwrap();
+
+        let mut out = Vec::new();
+        out.extend(tracker.push_frame(f4, t0 + Duration::from_millis(8)).ordered);
+        out.extend(tracker.push_frame(f6, t0 + Duration::from_millis(22)).ordered);
+        out.extend(tracker.push_frame(f7, t0 + Duration::from_millis(30)).ordered);
+        out.extend(tracker.push_frame(parsed_fec, t0 + Duration::from_millis(33)).ordered);
+
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[1].seq, 5);
+        assert_eq!(out[1].protocol, "DET5");
+        assert_eq!(out[1].m1, expected_p5.m1);
+        assert_eq!(out[1].m2, expected_p5.m2);
+        assert_eq!(out[1].m3, expected_p5.m3);
+        assert_eq!(tracker.stats(t0 + Duration::from_millis(33)).fec_recovered, 1);
     }
 }
 

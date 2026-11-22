@@ -39,8 +39,16 @@
 const char* WIFI_SSID = "Cavalo_De_Troia";       // Nome do seu Wi-Fi
 const char* WIFI_PASS = "Cavalo1020301@";      // Senha do seu Wi-Fi
 const char* SERVER_IP = "192.168.0.234";       // IP deste PC na rede local
-const uint16_t SERVER_PORT = 5005;             // Porta UDP do servidor Python
+const uint16_t SERVER_PORT = 5005;             // Porta UDP do servidor BackSense
+const uint16_t LOCAL_AUDIO_UDP_PORT = 5009;    // Porta local para receber pedidos NACK (BSNK)
 const uint16_t ID_DISCOVERY_PORT = 5008;       // Porta UDP P2P entre os ESP32s para eleição de ID (A, B, C...)
+// Resiliência de rede sobre UDP (sem quebra do TxBurstCanceller nem RTT bloqueante)
+#define USE_ADPCM_DET5         1               // 1 = DET5 IMA-ADPCM 4:1 (384 B/pkt, ~515 kbps c/ FEC); 0 = DET4 PCM 16-bit (1455 B/pkt)
+#define ENABLE_FEC_XOR         1               // Envia pacote de paridade FEC4 a cada 4 blocos (+25% banda)
+#define FEC_GROUP_LEN          4               // K=4 pacotes por bloco FEC (recupera 1 perda isolada instantaneamente)
+#define ENABLE_NACK_RETX       1               // Ring buffer de retransmissão seletiva sob pedido BSNK do servidor
+#define RETX_RING_LEN          64              // ~480 ms em RAM/PSRAM para recuperar rajadas (2+ pacotes perdidos)
+#define NACK_MAX_RETX_PER_LOOP 2               // Limite de reenvios por ciclo para não congestionar a fila UDP
 // Potência TX reduzida (WIFI_POWER_11dBm suaviza picos de corrente no barramento 3V3 sem derrubar taxas curtas)
 const wifi_power_t WIFI_TX_POWER = WIFI_POWER_11dBm;
 
@@ -92,6 +100,7 @@ WiFiUDP peer_udp;
 volatile bool wifi_conectado = false;
 volatile char my_node_id = 0;                  // Eleito automaticamente entre os ESP32s ('A'..'Z')
 static bool peer_udp_iniciado = false;
+static bool audio_udp_iniciado = false;
 static uint64_t my_mac_id = 0;
 uint32_t seq_num = 0;
 static float audio_gain_scale = 0.0f;
@@ -102,15 +111,53 @@ static i2s_chan_handle_t rx_chan_1 = nullptr; // I2S1 Slave RX (M3)
 static int32_t buf_a[BLOCK_SAMPLES * 2]; // I2S0: M1 (Left) e M2 (Right)
 static int32_t buf_b[BLOCK_SAMPLES * 2]; // I2S1: M3 (Left)
 
-// Pacote estruturado para envio UDP / Serial Binário (DET4: inclui node_id eleito entre ESP32s)
+#if USE_ADPCM_DET5
+static_assert((BLOCK_SAMPLES % 2) == 0, "BLOCK_SAMPLES deve ser par para IMA-ADPCM DET5");
+#define DET5_ADPCM_BYTES  (BLOCK_SAMPLES / 2)
+#define FEC_INNER_PROTO   1
+#define FEC_PAYLOAD_BYTES (9 + 3 * DET5_ADPCM_BYTES)
+#else
+#define FEC_INNER_PROTO   0
+#define FEC_PAYLOAD_BYTES (BLOCK_SAMPLES * 6)
+#endif
+
+// Pacote estruturado para envio UDP / Serial Binário (DET5 ADPCM 4:1 ou DET4 PCM 16-bit)
 #pragma pack(push, 1)
+struct AdpcmChannelState {
+    int16_t pred;
+    uint8_t idx;
+};
+
 struct AudioPacket {
-    uint8_t  magic[4];                      // Cabeçalho "DET4"
+    uint8_t  magic[4];                      // Cabeçalho "DET5" (ADPCM) ou "DET4" (PCM)
     uint8_t  node_id;                       // ID do nó ('A'..'Z') resolvido entre os ESP32s
     uint32_t seq;                           // Número de sequência do pacote
     uint32_t sample_rate;                   // Taxa de amostragem (32000 Hz)
     uint16_t num_samples;                   // Número de amostras por canal
+#if USE_ADPCM_DET5
+    AdpcmChannelState state[3];             // Estados iniciais [M1, M2, M3] p/ pacote 100% autocontido
+    uint8_t  adpcm[3][DET5_ADPCM_BYTES];    // 4 bits/amostra por canal
+#else
     int16_t  pcm[BLOCK_SAMPLES][3];         // Amostras 16-bit: [i][0]=M1, [i][1]=M2, [i][2]=M3
+#endif
+};
+
+struct FecPacket {
+    uint8_t  magic[4];                      // Cabeçalho "FEC4"
+    uint8_t  node_id;                       // ID do nó ('A'..'Z')
+    uint8_t  inner_proto;                   // 0 = PCM DET4, 1 = IMA-ADPCM DET5
+    uint8_t  group_len;                     // 4 pacotes por grupo
+    uint32_t base_seq;                      // Primeiro seq do grupo (múltiplo de group_len)
+    uint32_t sample_rate;                   // 32000 Hz
+    uint16_t num_samples;                   // 240 amostras
+    uint8_t  xor_payload[FEC_PAYLOAD_BYTES]; // XOR byte a byte dos 4 payloads do grupo
+};
+
+struct BsnkNackPacket {
+    uint8_t  magic[4];                      // Cabeçalho "BSNK"
+    uint8_t  node_id;                       // ID do nó destino ('A'..'Z')
+    uint32_t seq_start;                     // Primeiro seq solicitado
+    uint8_t  bitmap;                        // Bit k (0..7) => reenviar seq_start + k
 };
 
 struct PeerIdPacket {
@@ -119,6 +166,17 @@ struct PeerIdPacket {
     uint8_t  claimed_id;                    // 'A'..'Z' ou 0 durante descoberta inicial
 };
 #pragma pack(pop)
+
+static AudioPacket* retx_ring = nullptr;
+static bool retx_valid[RETX_RING_LEN] = {false};
+static FecPacket fec_pkt;
+static uint8_t fec_count = 0;
+static bool fec_has_group = false;
+
+#define NACK_QUEUE_CAP 16
+static uint32_t nack_req_seqs[NACK_QUEUE_CAP];
+static uint8_t nack_q_head = 0;
+static uint8_t nack_q_tail = 0;
 
 #define MAX_PEERS 16
 #define PEER_TIMEOUT_MS 6000UL
@@ -418,13 +476,64 @@ void configurar_i2s_3_microfones() {
     }
 }
 
+#if USE_ADPCM_DET5
+static const int8_t IMA_INDEX_TABLE[16] = {
+    -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8
+};
+static const int32_t IMA_STEP_TABLE[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+    253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+    3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
+    11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+};
+
+static inline uint8_t ima_encode_sample(int16_t s, int32_t &predictor, int32_t &index) {
+    int32_t step = IMA_STEP_TABLE[index];
+    int32_t diff = (int32_t)s - predictor;
+    uint8_t nibble = 0;
+    if (diff < 0) {
+        nibble |= 8;
+        diff = -diff;
+    }
+    int32_t vpdiff = step >> 3;
+    if (diff >= step) {
+        nibble |= 4;
+        diff -= step;
+        vpdiff += step;
+    }
+    if (diff >= (step >> 1)) {
+        nibble |= 2;
+        diff -= (step >> 1);
+        vpdiff += (step >> 1);
+    }
+    if (diff >= (step >> 2)) {
+        nibble |= 1;
+        vpdiff += (step >> 2);
+    }
+    if (nibble & 8) predictor -= vpdiff;
+    else            predictor += vpdiff;
+    if (predictor > 32767)  predictor = 32767;
+    if (predictor < -32768) predictor = -32768;
+    index += IMA_INDEX_TABLE[nibble & 0x0f];
+    if (index < 0)  index = 0;
+    if (index > 88) index = 88;
+    return nibble;
+}
+
+static int16_t adpcm_blk_pcm[3][BLOCK_SAMPLES];
+static int32_t adpcm_pred[3] = {0, 0, 0};
+static int32_t adpcm_idx[3]  = {0, 0, 0};
+#endif
+
 // Task de captura I2S e DSP em tempo real (Core 1, alta prioridade): nunca bloqueia em rede
 void task_audio_i2s(void *param) {
     AudioQueueItem item;
     item.pkt.magic[0] = 'D';
     item.pkt.magic[1] = 'E';
     item.pkt.magic[2] = 'T';
-    item.pkt.magic[3] = '4';
+    item.pkt.magic[3] = USE_ADPCM_DET5 ? '5' : '4';
     item.pkt.node_id = 'A';
     item.pkt.sample_rate = SAMPLE_RATE;
     item.pkt.num_samples = BLOCK_SAMPLES;
@@ -462,13 +571,29 @@ void task_audio_i2s(void *param) {
         for (int i = 0; i < BLOCK_SAMPLES; i++) {
             for (int c = 0; c < 3; c++) {
                 int16_t s = processar_estagio_saida(bloco_dsp[c][i], c);
+#if USE_ADPCM_DET5
+                adpcm_blk_pcm[c][i] = s;
+#else
                 item.pkt.pcm[i][c] = s;
+#endif
                 sum_sq[c] += (double)s * s;
                 int32_t amp = abs((int32_t)s);
                 if (amp > 32767) amp = 32767;
                 if (amp > peak[c]) peak[c] = (int16_t)amp;
             }
         }
+
+#if USE_ADPCM_DET5
+        for (int c = 0; c < 3; c++) {
+            item.pkt.state[c].pred = (int16_t)adpcm_pred[c];
+            item.pkt.state[c].idx  = (uint8_t)adpcm_idx[c];
+            for (int i = 0; i < BLOCK_SAMPLES; i += 2) {
+                uint8_t n0 = ima_encode_sample(adpcm_blk_pcm[c][i],     adpcm_pred[c], adpcm_idx[c]);
+                uint8_t n1 = ima_encode_sample(adpcm_blk_pcm[c][i + 1], adpcm_pred[c], adpcm_idx[c]);
+                item.pkt.adpcm[c][i >> 1] = (n0 & 0x0f) | ((n1 & 0x0f) << 4);
+            }
+        }
+#endif
 
         for (int c = 0; c < 3; c++) {
             item.rms[c] = sqrtf((float)(sum_sq[c] / BLOCK_SAMPLES));
@@ -615,9 +740,70 @@ static void processar_descoberta_p2p(bool enviar_agora) {
     }
 }
 
+static void enfileirar_nack_seq(uint32_t seq) {
+    for (uint8_t p = nack_q_head; p != nack_q_tail; p = (p + 1) % NACK_QUEUE_CAP) {
+        if (nack_req_seqs[p] == seq) {
+            return;
+        }
+    }
+    uint8_t next_tail = (nack_q_tail + 1) % NACK_QUEUE_CAP;
+    if (next_tail != nack_q_head) {
+        nack_req_seqs[nack_q_tail] = seq;
+        nack_q_tail = next_tail;
+    }
+}
+
+static void processar_nack_udp(uint8_t cur_node_id) {
+#if ENABLE_NACK_RETX
+    if (!wifi_conectado || !audio_udp_iniciado || retx_ring == nullptr) return;
+    int pkt_len = udp.parsePacket();
+    while (pkt_len > 0) {
+        if (pkt_len == (int)sizeof(BsnkNackPacket)) {
+            BsnkNackPacket rx;
+            udp.read((uint8_t*)&rx, sizeof(rx));
+            if (rx.magic[0] == 'B' && rx.magic[1] == 'S' && rx.magic[2] == 'N' && rx.magic[3] == 'K' &&
+                rx.node_id == cur_node_id) {
+                for (uint8_t k = 0; k < 8; k++) {
+                    if (rx.bitmap & (1u << k)) {
+                        enfileirar_nack_seq(rx.seq_start + k);
+                    }
+                }
+            }
+        } else {
+            udp.flush();
+        }
+        pkt_len = udp.parsePacket();
+    }
+
+    uint8_t enviados = 0;
+    while (nack_q_head != nack_q_tail && enviados < NACK_MAX_RETX_PER_LOOP) {
+        uint32_t req_seq = nack_req_seqs[nack_q_head];
+        nack_q_head = (nack_q_head + 1) % NACK_QUEUE_CAP;
+        uint32_t slot = req_seq & (RETX_RING_LEN - 1);
+        if (retx_valid[slot] && retx_ring[slot].seq == req_seq) {
+            udp.beginPacket(SERVER_IP, SERVER_PORT);
+            udp.write((const uint8_t*)&retx_ring[slot], sizeof(AudioPacket));
+            udp.endPacket();
+            enviados++;
+        }
+    }
+#else
+    (void)cur_node_id;
+#endif
+}
+
 // Task de rede Wi-Fi UDP e USB Serial (Core 0, junto da pilha LwIP)
 void task_rede_serial(void *param) {
     AudioQueueItem item;
+
+    fec_pkt.magic[0] = 'F';
+    fec_pkt.magic[1] = 'E';
+    fec_pkt.magic[2] = 'C';
+    fec_pkt.magic[3] = '4';
+    fec_pkt.inner_proto = FEC_INNER_PROTO;
+    fec_pkt.group_len = FEC_GROUP_LEN;
+    fec_pkt.sample_rate = SAMPLE_RATE;
+    fec_pkt.num_samples = BLOCK_SAMPLES;
 
     while (true) {
         if (Serial.available()) {
@@ -627,8 +813,14 @@ void task_rede_serial(void *param) {
         }
 
         if (wifi_conectado) {
+            if (!audio_udp_iniciado) {
+                udp.begin(LOCAL_AUDIO_UDP_PORT);
+                audio_udp_iniciado = true;
+            }
             processar_descoberta_p2p(false);
             atualizar_eleicao_id(true);
+            uint8_t id_atual = (my_node_id != 0) ? (uint8_t)my_node_id : (uint8_t)'A';
+            processar_nack_udp(id_atual);
         }
 
         if (xQueueReceive(audio_queue, &item, pdMS_TO_TICKS(100)) != pdTRUE) {
@@ -636,10 +828,47 @@ void task_rede_serial(void *param) {
         }
         item.pkt.node_id = (my_node_id != 0) ? (uint8_t)my_node_id : (uint8_t)'A';
 
+#if ENABLE_NACK_RETX
+        if (retx_ring != nullptr) {
+            uint32_t slot = item.pkt.seq & (RETX_RING_LEN - 1);
+            memcpy(&retx_ring[slot], &item.pkt, sizeof(AudioPacket));
+            retx_valid[slot] = true;
+        }
+#endif
+
         if (wifi_conectado) {
             udp.beginPacket(SERVER_IP, SERVER_PORT);
             udp.write((const uint8_t*)&item.pkt, sizeof(item.pkt));
             udp.endPacket();
+
+#if ENABLE_FEC_XOR
+            uint32_t gbase = item.pkt.seq & ~(uint32_t)(FEC_GROUP_LEN - 1);
+            if (!fec_has_group || fec_pkt.base_seq != gbase) {
+                memset(fec_pkt.xor_payload, 0, sizeof(fec_pkt.xor_payload));
+                fec_pkt.base_seq = gbase;
+                fec_count = 0;
+                fec_has_group = true;
+            }
+            const uint8_t* raw_body = ((const uint8_t*)&item.pkt) + 15;
+            for (size_t i = 0; i < FEC_PAYLOAD_BYTES; i++) {
+                fec_pkt.xor_payload[i] ^= raw_body[i];
+            }
+            fec_count++;
+
+            if ((item.pkt.seq & (FEC_GROUP_LEN - 1)) == (FEC_GROUP_LEN - 1) && fec_count == FEC_GROUP_LEN) {
+                fec_pkt.node_id = item.pkt.node_id;
+                // Espaça o envio FEC em ~3 ms quando a fila está livre para suavizar pico RF na linha 3V3
+                if (uxQueueMessagesWaiting(audio_queue) == 0) {
+                    vTaskDelay(pdMS_TO_TICKS(3));
+                }
+                udp.beginPacket(SERVER_IP, SERVER_PORT);
+                udp.write((const uint8_t*)&fec_pkt, sizeof(fec_pkt));
+                udp.endPacket();
+                fec_has_group = false;
+                fec_count = 0;
+                processar_nack_udp(item.pkt.node_id);
+            }
+#endif
         } else {
             static uint32_t ultimo_reconnect = 0;
             if (millis() - ultimo_reconnect > 5000) {
@@ -774,6 +1003,19 @@ void setup() {
         Serial.println("[ERRO] Falha ao alocar fila FreeRTOS!");
         return;
     }
+
+#if ENABLE_NACK_RETX
+    size_t retx_bytes = sizeof(AudioPacket) * RETX_RING_LEN;
+    retx_ring = psramFound() ? (AudioPacket*)ps_malloc(retx_bytes) : (AudioPacket*)malloc(retx_bytes);
+    if (retx_ring != nullptr) {
+        memset(retx_valid, 0, sizeof(retx_valid));
+        Serial.printf("[OK] Ring buffer NACK (%u pacotes = %u KB %s)\n",
+                      (unsigned)RETX_RING_LEN, (unsigned)(retx_bytes / 1024),
+                      psramFound() ? "PSRAM" : "SRAM");
+    } else {
+        Serial.println("[AVISO] Sem RAM para buffer NACK; seguindo apenas com FEC4.");
+    }
+#endif
 
     xTaskCreatePinnedToCore(task_audio_i2s, "AudioI2S", 6144, nullptr, 6, nullptr, 1);
     xTaskCreatePinnedToCore(task_rede_serial, "RedeSerial", 6144, nullptr, 2, nullptr, 0);

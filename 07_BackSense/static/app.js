@@ -349,7 +349,10 @@
     if (net) {
       $("engProtoBadge").textContent = net.protocol || "—";
       $("engPps").textContent = `${(net.pps || 0).toFixed(1)} pkt/s`;
-      $("engLoss").textContent = `Perda: ${(net.loss_pct || 0).toFixed(2)}%`;
+      const recFec = net.fec_recovered || 0;
+      const recNack = net.nack_recovered || 0;
+      const recExtra = (recFec + recNack) > 0 ? ` (FEC:${recFec} NACK:${recNack})` : "";
+      $("engLoss").textContent = `Perda: ${(net.loss_pct || 0).toFixed(2)}%${recExtra}`;
       $("engJitter").textContent = `Jitter: ${(net.jitter_ms || 0).toFixed(2)} ms`;
       $("engSr").textContent = `${net.sample_rate || 32000} Hz`;
       $("engSrcIp").textContent = net.source_ip || "—";
