@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Monitor de Ruído ESP32</string>
+    <string name="dashboard">Decibelímetro</string>
+    <string name="history">Histórico dB</string>
+    <string name="alerts">Alertas</string>
+    <string name="settings">Ajustes ESP32</string>
+    <string name="offline_mode">Modo Offline</string>
+    <string name="online_connected">Conectado ao ESP-32</string>
+    <string name="disconnected">ESP-32 Desconectado</string>
+</resources>
+

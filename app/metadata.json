@@ -1,0 +1,6 @@
+{
+  "name": "Monitor de Ruído ESP32",
+  "description": "Aplicativo para monitoramento em tempo real do nível de ruído e decibéis coletados por microfones e transmitidos via ESP-32 com gráficos, alertas e modo offline.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
