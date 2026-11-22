@@ -27,6 +27,7 @@ O sistema realiza a **captura sincronizada de áudio em 3 canais (`32 kHz`, 16 b
 | [05_Servidor_PC_Python/](./05_Servidor_PC_Python/) | Interface gráfica Tkinter (`gui_detector.py`), servidor CLI (`servidor_teste_detector.py`) e `requirements.txt` |
 | [06_Servidor_PC_Rust_Web/](./06_Servidor_PC_Rust_Web/) | Servidor web protótipo em Rust |
 | [07_BackSense/](./07_BackSense/) | **BackSense v2.0**: Servidor de alta performance em Rust com interface Web em tempo real (WebSockets), TDOA 3D/2D por SRP-PHAT, Beamformer espacial de Zelinski, Triangulação 2D multi-nó com filtro $\alpha$-$\beta$, dosimetria de ruído ocupacional NR-15 e gravação automática de evidências |
+| [app/](./app/) | **App Android (Monitor de Ruído)**: Aplicativo mobile em Kotlin/Jetpack Compose para monitoramento em tempo real do nível de ruído e decibéis (dBA), gráficos de onda, alertas e configurações do ESP32 |
 
 ---
 
@@ -53,6 +54,13 @@ python3 gui_detector.py
 # Ou usar o servidor de terminal (CLI):
 python3 servidor_teste_detector.py --udp --escutar 1
 ```
+
+### 3.3. Aplicativo Mobile Android (`app/`)
+Desenvolvido em **Kotlin** com **Jetpack Compose** e Gradle.
+1. Abra a pasta `app/` no **Android Studio**.
+2. Aguarde a sincronização do Gradle (`build.gradle.kts`).
+3. Configure as variáveis de ambiente ou endpoints se necessário (veja `app/.env.example`).
+4. Execute o app em um emulador Android ou dispositivo físico conectado via depuração USB.
 
 > [!NOTE]
 > Em `32 kHz` (Nível 5, taxa atual do firmware), o streaming contínuo dos 3 canais produz ~1,56 Mbps de payload útil; recomenda-se o modo **Wi-Fi UDP** (`--udp`, porta `5005`) na GUI ou CLI, pois a ponte UART padrão a `921600 baud` não comporta essa taxa de forma contínua.
