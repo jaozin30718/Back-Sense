@@ -1,0 +1,3305 @@
+(export
+	(version "E")
+	(design
+		(source "/home/jaov30718/Documentos/Kicad/Detector/Detector.kicad_sch")
+		(date "2026-10-03T20:55:26")
+		(tool "Eeschema 10.0.6")
+		(sheet
+			(number "1")
+			(name "/")
+			(tstamps "/")
+			(title_block
+				(title "Circuito de Telemetria e Áudio -- Revisão 5")
+				(company "Detector Project")
+				(rev "5.0")
+				(date "2026-10-03")
+				(source "Detector.kicad_sch")
+				(comment
+					(number "1")
+					(value "ESP32-S3 N16R8 + 3x INMP441 + XL1276-P01 915 MHz")
+				)
+				(comment
+					(number "2")
+					(value "")
+				)
+				(comment
+					(number "3")
+					(value "")
+				)
+				(comment
+					(number "4")
+					(value "")
+				)
+				(comment
+					(number "5")
+					(value "")
+				)
+				(comment
+					(number "6")
+					(value "")
+				)
+				(comment
+					(number "7")
+					(value "")
+				)
+				(comment
+					(number "8")
+					(value "")
+				)
+				(comment
+					(number "9")
+					(value "")
+				)
+			)
+		)
+	)
+	(components
+		(comp
+			(ref "AE1")
+			(value "ANTENA ESPIRAL 915 MHz")
+			(footprint "LoRa:Antenna_Pad")
+			(datasheet "~")
+			(description "Antena espiral 915MHz")
+			(fields
+				(field
+					(name "Footprint") "LoRa:Antenna_Pad")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Antena espiral 915MHz")
+			)
+			(libsource
+				(lib "Device")
+				(part "Antenna")
+				(description "Antenna")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "antenna")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "d1c24ae3-a76f-4ab5-819a-d5de7477fae3")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C1")
+			(value "10uF")
+			(footprint "Capacitor_SMD:C_0805_2012Metric")
+			(datasheet "~")
+			(description "Unpolarized capacitor")
+			(fields
+				(field
+					(name "Footprint") "Capacitor_SMD:C_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(libsource
+				(lib "Device")
+				(part "C")
+				(description "Unpolarized capacitor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "cap capacitor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "C_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "a0e455cf-0b2e-4b1f-bbe9-86165ff59b70")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C2")
+			(value "100uF")
+			(footprint "Capacitor_SMD:C_0805_2012Metric")
+			(datasheet "~")
+			(description "Unpolarized capacitor")
+			(fields
+				(field
+					(name "Footprint") "Capacitor_SMD:C_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(libsource
+				(lib "Device")
+				(part "C")
+				(description "Unpolarized capacitor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "cap capacitor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "C_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "ef314406-db31-45dd-baf5-e155d8761efc")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C3")
+			(value "100nF")
+			(footprint "Capacitor_SMD:C_0805_2012Metric")
+			(datasheet "~")
+			(description "Unpolarized capacitor")
+			(fields
+				(field
+					(name "Footprint") "Capacitor_SMD:C_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(libsource
+				(lib "Device")
+				(part "C")
+				(description "Unpolarized capacitor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "cap capacitor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "C_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "a2c73c4c-682a-4b1b-8de6-1143906b3409")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C4")
+			(value "100nF")
+			(footprint "Capacitor_SMD:C_0805_2012Metric")
+			(datasheet "~")
+			(description "Unpolarized capacitor")
+			(fields
+				(field
+					(name "Footprint") "Capacitor_SMD:C_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(libsource
+				(lib "Device")
+				(part "C")
+				(description "Unpolarized capacitor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "cap capacitor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "C_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "59871bcf-6578-4eb3-8380-3f53e66d1b0d")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C5")
+			(value "10uF")
+			(footprint "Capacitor_SMD:C_0805_2012Metric")
+			(datasheet "~")
+			(description "Unpolarized capacitor")
+			(fields
+				(field
+					(name "Footprint") "Capacitor_SMD:C_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(libsource
+				(lib "Device")
+				(part "C")
+				(description "Unpolarized capacitor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "cap capacitor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "C_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "5c632efe-9587-41c9-97fb-b3349a4c5051")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C6")
+			(value "4.7uF")
+			(footprint "Capacitor_SMD:C_0805_2012Metric")
+			(datasheet "~")
+			(description "Unpolarized capacitor")
+			(fields
+				(field
+					(name "Footprint") "Capacitor_SMD:C_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(libsource
+				(lib "Device")
+				(part "C")
+				(description "Unpolarized capacitor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "cap capacitor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "C_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "6a811c6d-f4f4-414e-98e5-859708191306")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C7")
+			(value "100nF")
+			(footprint "Capacitor_SMD:C_0805_2012Metric")
+			(datasheet "~")
+			(description "Unpolarized capacitor")
+			(fields
+				(field
+					(name "Footprint") "Capacitor_SMD:C_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(libsource
+				(lib "Device")
+				(part "C")
+				(description "Unpolarized capacitor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "cap capacitor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "C_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "936b27a6-2259-410b-afed-4bacfa8bef42")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C8")
+			(value "100nF")
+			(footprint "Capacitor_SMD:C_0805_2012Metric")
+			(datasheet "~")
+			(description "Unpolarized capacitor")
+			(fields
+				(field
+					(name "Footprint") "Capacitor_SMD:C_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(libsource
+				(lib "Device")
+				(part "C")
+				(description "Unpolarized capacitor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "cap capacitor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "C_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "b8484972-edbf-4dcf-96cd-51337bbb9b00")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C9")
+			(value "1uF")
+			(footprint "Capacitor_SMD:C_0805_2012Metric")
+			(datasheet "~")
+			(description "Unpolarized capacitor")
+			(fields
+				(field
+					(name "Footprint") "Capacitor_SMD:C_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(libsource
+				(lib "Device")
+				(part "C")
+				(description "Unpolarized capacitor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "cap capacitor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "C_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "0ff7a38b-200c-40b2-b1b0-b2514e17013e")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C10")
+			(value "10uF")
+			(footprint "Capacitor_SMD:C_0805_2012Metric")
+			(datasheet "~")
+			(description "Unpolarized capacitor")
+			(fields
+				(field
+					(name "Footprint") "Capacitor_SMD:C_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(libsource
+				(lib "Device")
+				(part "C")
+				(description "Unpolarized capacitor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "cap capacitor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "C_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "15f09013-bc6f-40d5-92a2-f7dc77a05cd2")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C11")
+			(value "22uF")
+			(footprint "Capacitor_SMD:C_0805_2012Metric")
+			(datasheet "~")
+			(description "Unpolarized capacitor")
+			(fields
+				(field
+					(name "Footprint") "Capacitor_SMD:C_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(libsource
+				(lib "Device")
+				(part "C")
+				(description "Unpolarized capacitor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "dnp")
+			)
+			(property
+				(name "ki_keywords")
+				(value "cap capacitor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "C_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "420bb5b5-73bb-4a30-99b8-3f7f4519f49a")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "FB1")
+			(value "MI0805K601R-10")
+			(footprint "Inductor_SMD:L_0805_2012Metric")
+			(datasheet "~")
+			(description "Ferrite bead")
+			(fields
+				(field
+					(name "Footprint") "Inductor_SMD:L_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Ferrite bead")
+			)
+			(libsource
+				(lib "Device")
+				(part "FerriteBead")
+				(description "Ferrite bead")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "L ferrite bead inductor filter")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "Inductor_* L_* *Ferrite*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "1731c689-7e8d-4d51-bb14-77ecad6c1a85")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "FB2")
+			(value "MI0805K601R-10")
+			(footprint "Inductor_SMD:L_0805_2012Metric")
+			(datasheet "~")
+			(description "Ferrite bead")
+			(fields
+				(field
+					(name "Footprint") "Inductor_SMD:L_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Ferrite bead")
+			)
+			(libsource
+				(lib "Device")
+				(part "FerriteBead")
+				(description "Ferrite bead")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "L ferrite bead inductor filter")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "Inductor_* L_* *Ferrite*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "f05d27d2-bbed-43d3-805c-30899c3c4bb6")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "M1")
+			(value "INMP441")
+			(footprint "INMP441:INMP441_Module_Round")
+			(datasheet "https://invensense.tdk.com/wp-content/uploads/2015/02/INMP441.pdf")
+			(description "Módulo Microfone I2S MEMS Omnidirecional INMP441")
+			(fields
+				(field
+					(name "Footprint") "INMP441:INMP441_Module_Round")
+				(field
+					(name "Datasheet") "https://invensense.tdk.com/wp-content/uploads/2015/02/INMP441.pdf")
+				(field
+					(name "Description") "Módulo Microfone I2S MEMS Omnidirecional INMP441")
+			)
+			(libsource
+				(lib "INMP441")
+				(part "INMP441_Microphone_I2S")
+				(description "Módulo Microfone I2S MEMS Omnidirecional INMP441")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "43c2ef04-d3f4-4eca-b7e7-4f52873dc58d")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "SCK")
+						)
+						(pin
+							(num "VDD")
+						)
+						(pin
+							(num "WS")
+						)
+						(pin
+							(num "SD")
+						)
+						(pin
+							(num "L/R")
+						)
+						(pin
+							(num "GND")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "M2")
+			(value "INMP441")
+			(footprint "INMP441:INMP441_Module_Round")
+			(datasheet "https://invensense.tdk.com/wp-content/uploads/2015/02/INMP441.pdf")
+			(description "Módulo Microfone I2S MEMS Omnidirecional INMP441")
+			(fields
+				(field
+					(name "Footprint") "INMP441:INMP441_Module_Round")
+				(field
+					(name "Datasheet") "https://invensense.tdk.com/wp-content/uploads/2015/02/INMP441.pdf")
+				(field
+					(name "Description") "Módulo Microfone I2S MEMS Omnidirecional INMP441")
+			)
+			(libsource
+				(lib "INMP441")
+				(part "INMP441_Microphone_I2S")
+				(description "Módulo Microfone I2S MEMS Omnidirecional INMP441")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "ff17553e-8e7d-48b2-85a9-d5d149a5344c")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "SCK")
+						)
+						(pin
+							(num "VDD")
+						)
+						(pin
+							(num "WS")
+						)
+						(pin
+							(num "SD")
+						)
+						(pin
+							(num "L/R")
+						)
+						(pin
+							(num "GND")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "M3")
+			(value "INMP441")
+			(footprint "INMP441:INMP441_Module_Round")
+			(datasheet "https://invensense.tdk.com/wp-content/uploads/2015/02/INMP441.pdf")
+			(description "Módulo Microfone I2S MEMS Omnidirecional INMP441")
+			(fields
+				(field
+					(name "Footprint") "INMP441:INMP441_Module_Round")
+				(field
+					(name "Datasheet") "https://invensense.tdk.com/wp-content/uploads/2015/02/INMP441.pdf")
+				(field
+					(name "Description") "Módulo Microfone I2S MEMS Omnidirecional INMP441")
+			)
+			(libsource
+				(lib "INMP441")
+				(part "INMP441_Microphone_I2S")
+				(description "Módulo Microfone I2S MEMS Omnidirecional INMP441")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "afd5ce4f-6fd7-4258-bf84-c733764557d7")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "SCK")
+						)
+						(pin
+							(num "VDD")
+						)
+						(pin
+							(num "WS")
+						)
+						(pin
+							(num "SD")
+						)
+						(pin
+							(num "L/R")
+						)
+						(pin
+							(num "GND")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "R1")
+			(value "22R")
+			(footprint "Resistor_SMD:R_0805_2012Metric")
+			(datasheet "~")
+			(description "Resistor")
+			(fields
+				(field
+					(name "Footprint") "Resistor_SMD:R_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Resistor")
+			)
+			(libsource
+				(lib "Device")
+				(part "R")
+				(description "Resistor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "R res resistor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "R_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "82ae7dcf-7287-40ee-81f3-a30990d86eea")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "R2")
+			(value "22R")
+			(footprint "Resistor_SMD:R_0805_2012Metric")
+			(datasheet "~")
+			(description "Resistor")
+			(fields
+				(field
+					(name "Footprint") "Resistor_SMD:R_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Resistor")
+			)
+			(libsource
+				(lib "Device")
+				(part "R")
+				(description "Resistor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "R res resistor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "R_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "41f5d776-d14c-4b3f-b3fd-f5d3f9fa813f")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "R3")
+			(value "100k")
+			(footprint "Resistor_SMD:R_0805_2012Metric")
+			(datasheet "~")
+			(description "Resistor")
+			(fields
+				(field
+					(name "Footprint") "Resistor_SMD:R_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Resistor")
+			)
+			(libsource
+				(lib "Device")
+				(part "R")
+				(description "Resistor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "R res resistor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "R_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "43678e05-e964-4d0c-b47b-589a42c09a81")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "R4")
+			(value "100k")
+			(footprint "Resistor_SMD:R_0805_2012Metric")
+			(datasheet "~")
+			(description "Resistor")
+			(fields
+				(field
+					(name "Footprint") "Resistor_SMD:R_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Resistor")
+			)
+			(libsource
+				(lib "Device")
+				(part "R")
+				(description "Resistor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "R res resistor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "R_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "a0f3d1a2-38fd-4b17-a2d0-7a22adbebdf8")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "R5")
+			(value "10k")
+			(footprint "Resistor_SMD:R_0805_2012Metric")
+			(datasheet "~")
+			(description "Resistor")
+			(fields
+				(field
+					(name "Footprint") "Resistor_SMD:R_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Resistor")
+			)
+			(libsource
+				(lib "Device")
+				(part "R")
+				(description "Resistor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "R res resistor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "R_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "c3861ae0-d930-447b-a6ba-be041a8ee5da")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "R6")
+			(value "10k")
+			(footprint "Resistor_SMD:R_0805_2012Metric")
+			(datasheet "~")
+			(description "Resistor")
+			(fields
+				(field
+					(name "Footprint") "Resistor_SMD:R_0805_2012Metric")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Resistor")
+			)
+			(libsource
+				(lib "Device")
+				(part "R")
+				(description "Resistor")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "R res resistor")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "R_*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "cfd556db-bf3a-46e9-84bb-06400a541881")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "TP1")
+			(value "DIO2")
+			(footprint "LoRa:TestPoint_Pad")
+			(datasheet "~")
+			(description "Test Point")
+			(fields
+				(field
+					(name "Footprint") "LoRa:TestPoint_Pad")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Test Point")
+			)
+			(libsource
+				(lib "Connector")
+				(part "TestPoint")
+				(description "test point")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "test point tp")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "Pin* Test*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "93b73a52-b3b2-400a-a91a-3f7f434de1f2")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "TP2")
+			(value "DIO3")
+			(footprint "LoRa:TestPoint_Pad")
+			(datasheet "~")
+			(description "Test Point")
+			(fields
+				(field
+					(name "Footprint") "LoRa:TestPoint_Pad")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Test Point")
+			)
+			(libsource
+				(lib "Connector")
+				(part "TestPoint")
+				(description "test point")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "test point tp")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "Pin* Test*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "b2709061-198a-42a0-9fd0-026afe70a64b")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "TP3")
+			(value "DIO4")
+			(footprint "LoRa:TestPoint_Pad")
+			(datasheet "~")
+			(description "Test Point")
+			(fields
+				(field
+					(name "Footprint") "LoRa:TestPoint_Pad")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Test Point")
+			)
+			(libsource
+				(lib "Connector")
+				(part "TestPoint")
+				(description "test point")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "test point tp")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "Pin* Test*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "0a97cd50-ac33-46dc-a163-48461246f280")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "TP4")
+			(value "DIO5")
+			(footprint "LoRa:TestPoint_Pad")
+			(datasheet "~")
+			(description "Test Point")
+			(fields
+				(field
+					(name "Footprint") "LoRa:TestPoint_Pad")
+				(field
+					(name "Datasheet") "~")
+				(field
+					(name "Description") "Test Point")
+			)
+			(libsource
+				(lib "Connector")
+				(part "TestPoint")
+				(description "test point")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "test point tp")
+			)
+			(property
+				(name "ki_fp_filters")
+				(value "Pin* Test*")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "e5cd9cbb-16cf-4c98-b507-af98015b42b7")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "U1")
+			(value "ESP32-S3-DevKitC-1 N16R8")
+			(footprint "sadamppp:ESP32-S3-Wroom-1 N16R8")
+			(datasheet "https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/hw-reference/esp32s3/user-guide-devkitc-1.html")
+			(description "ESP32-S3-DevKitC-1 N16R8 development board")
+			(fields
+				(field
+					(name "Footprint") "sadamppp:ESP32-S3-Wroom-1 N16R8")
+				(field
+					(name "Datasheet") "https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/hw-reference/esp32s3/user-guide-devkitc-1.html")
+				(field
+					(name "Description") "ESP32-S3-DevKitC-1 N16R8 development board")
+			)
+			(libsource
+				(lib "sadamppp")
+				(part "ESP32-S3-DEVKITC-1-N8R2")
+				(description "WiFi Development Tools - 802.11 ESP32-S3 general-purpose development board, embeds ESP32-S3-WROOM-1-N8R2, with pin header")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "e37d4983-4e5b-4b24-a3cd-286b101a361c")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "J1_3")
+						)
+						(pin
+							(num "J3_14")
+						)
+						(pin
+							(num "J3_4")
+						)
+						(pin
+							(num "J3_5")
+						)
+						(pin
+							(num "J1_13")
+						)
+						(pin
+							(num "J1_4")
+						)
+						(pin
+							(num "J1_5")
+						)
+						(pin
+							(num "J1_6")
+						)
+						(pin
+							(num "J1_7")
+						)
+						(pin
+							(num "J1_12")
+						)
+						(pin
+							(num "J1_15")
+						)
+						(pin
+							(num "J1_16")
+						)
+						(pin
+							(num "J1_17")
+						)
+						(pin
+							(num "J1_18")
+						)
+						(pin
+							(num "J1_19")
+						)
+						(pin
+							(num "J1_20")
+						)
+						(pin
+							(num "J1_8")
+						)
+						(pin
+							(num "J1_9")
+						)
+						(pin
+							(num "J1_10")
+						)
+						(pin
+							(num "J1_11")
+						)
+						(pin
+							(num "J3_18")
+						)
+						(pin
+							(num "J1_21")
+						)
+						(pin
+							(num "J1_2")
+						)
+						(pin
+							(num "J1_1")
+						)
+						(pin
+							(num "J3_13")
+						)
+						(pin
+							(num "J3_12")
+						)
+						(pin
+							(num "J3_11")
+						)
+						(pin
+							(num "J3_10")
+						)
+						(pin
+							(num "J3_15")
+						)
+						(pin
+							(num "J1_14")
+						)
+						(pin
+							(num "J3_17")
+						)
+						(pin
+							(num "J3_16")
+						)
+						(pin
+							(num "J3_9")
+						)
+						(pin
+							(num "J3_8")
+						)
+						(pin
+							(num "J3_7")
+						)
+						(pin
+							(num "J3_6")
+						)
+						(pin
+							(num "J3_2")
+						)
+						(pin
+							(num "J3_3")
+						)
+						(pin
+							(num "J3_20")
+						)
+						(pin
+							(num "J3_19")
+						)
+						(pin
+							(num "J3_21")
+						)
+						(pin
+							(num "J3_22")
+						)
+						(pin
+							(num "J3_1")
+						)
+						(pin
+							(num "J1_22")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "U2")
+			(value "XL1276-P01")
+			(footprint "LoRa:XL1276-P01")
+			(datasheet "Semtech SX1276 / XL1276-P01 915MHz")
+			(description "Módulo LoRa SX1276 915MHz XL1276-P01")
+			(fields
+				(field
+					(name "Footprint") "LoRa:XL1276-P01")
+				(field
+					(name "Datasheet") "Semtech SX1276 / XL1276-P01 915MHz")
+				(field
+					(name "Description") "Módulo LoRa SX1276 915MHz XL1276-P01")
+			)
+			(libsource
+				(lib "Detector")
+				(part "XL1276-P01")
+				(description "Módulo LoRa SX1276 915MHz XL1276-P01")
+			)
+			(property
+				(name "Sheetname")
+				(value "Detector")
+			)
+			(property
+				(name "Sheetfile")
+				(value "Detector.kicad_sch")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "04cfd70c-d2a9-44c8-92f9-af2bc13167b2")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "12")
+						)
+						(pin
+							(num "11")
+						)
+						(pin
+							(num "10")
+						)
+						(pin
+							(num "13")
+						)
+						(pin
+							(num "14")
+						)
+						(pin
+							(num "6")
+						)
+						(pin
+							(num "7")
+						)
+						(pin
+							(num "8")
+						)
+						(pin
+							(num "3")
+						)
+						(pin
+							(num "4")
+						)
+						(pin
+							(num "15")
+						)
+						(pin
+							(num "16")
+						)
+						(pin
+							(num "5")
+						)
+						(pin
+							(num "2")
+						)
+						(pin
+							(num "9")
+						)
+						(pin
+							(num "1")
+						)
+					)
+				)
+			)
+		)
+	)
+	(groups)
+	(variants)
+	(libparts
+		(libpart
+			(lib "Connector")
+			(part "TestPoint")
+			(description "test point")
+			(footprints
+				(fp "Pin*")
+				(fp "Test*")
+			)
+			(fields
+				(field
+					(name "Reference") "TP")
+				(field
+					(name "Value") "TestPoint")
+				(field
+					(name "Footprint")
+				)
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description") "test point")
+			)
+			(pins
+				(pin
+					(num "1")
+					(name "1")
+					(type "passive")
+				)
+			)
+		)
+		(libpart
+			(lib "Detector")
+			(part "XL1276-P01")
+			(description "Módulo LoRa SX1276 915MHz XL1276-P01")
+			(docs "Semtech SX1276 / XL1276-P01 915MHz")
+			(fields
+				(field
+					(name "Reference") "U")
+				(field
+					(name "Value") "XL1276-P01")
+				(field
+					(name "Footprint") "LoRa:XL1276-P01")
+				(field
+					(name "Datasheet") "Semtech SX1276 / XL1276-P01 915MHz")
+				(field
+					(name "Description") "Módulo LoRa SX1276 915MHz XL1276-P01")
+			)
+			(pins
+				(pin
+					(num "1")
+					(name "ANT")
+					(type "passive")
+				)
+				(pin
+					(num "2")
+					(name "GND")
+					(type "power_in")
+				)
+				(pin
+					(num "3")
+					(name "DIO3")
+					(type "bidirectional")
+				)
+				(pin
+					(num "4")
+					(name "DIO4")
+					(type "bidirectional")
+				)
+				(pin
+					(num "5")
+					(name "VCC")
+					(type "power_in")
+				)
+				(pin
+					(num "6")
+					(name "DIO0")
+					(type "output")
+				)
+				(pin
+					(num "7")
+					(name "DIO1")
+					(type "output")
+				)
+				(pin
+					(num "8")
+					(name "DIO2")
+					(type "bidirectional")
+				)
+				(pin
+					(num "9")
+					(name "GND")
+					(type "power_in")
+				)
+				(pin
+					(num "10")
+					(name "MISO")
+					(type "output")
+				)
+				(pin
+					(num "11")
+					(name "MOSI")
+					(type "input")
+				)
+				(pin
+					(num "12")
+					(name "SCK")
+					(type "input")
+				)
+				(pin
+					(num "13")
+					(name "NSS")
+					(type "input")
+				)
+				(pin
+					(num "14")
+					(name "NRESET")
+					(type "input")
+				)
+				(pin
+					(num "15")
+					(name "DIO5")
+					(type "bidirectional")
+				)
+				(pin
+					(num "16")
+					(name "GND")
+					(type "power_in")
+				)
+			)
+		)
+		(libpart
+			(lib "Device")
+			(part "Antenna")
+			(description "Antenna")
+			(fields
+				(field
+					(name "Reference") "AE")
+				(field
+					(name "Value") "Antenna")
+				(field
+					(name "Footprint")
+				)
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description") "Antenna")
+			)
+			(pins
+				(pin
+					(num "1")
+					(name "A")
+					(type "input")
+				)
+			)
+		)
+		(libpart
+			(lib "Device")
+			(part "C")
+			(description "Unpolarized capacitor")
+			(footprints
+				(fp "C_*")
+			)
+			(fields
+				(field
+					(name "Reference") "C")
+				(field
+					(name "Value") "C")
+				(field
+					(name "Footprint")
+				)
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description") "Unpolarized capacitor")
+			)
+			(pins
+				(pin
+					(num "1")
+					(name "")
+					(type "passive")
+				)
+				(pin
+					(num "2")
+					(name "")
+					(type "passive")
+				)
+			)
+		)
+		(libpart
+			(lib "Device")
+			(part "FerriteBead")
+			(description "Ferrite bead")
+			(footprints
+				(fp "Inductor_*")
+				(fp "L_*")
+				(fp "*Ferrite*")
+			)
+			(fields
+				(field
+					(name "Reference") "FB")
+				(field
+					(name "Value") "FerriteBead")
+				(field
+					(name "Footprint")
+				)
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description") "Ferrite bead")
+			)
+			(pins
+				(pin
+					(num "1")
+					(name "")
+					(type "passive")
+				)
+				(pin
+					(num "2")
+					(name "")
+					(type "passive")
+				)
+			)
+		)
+		(libpart
+			(lib "Device")
+			(part "R")
+			(description "Resistor")
+			(footprints
+				(fp "R_*")
+			)
+			(fields
+				(field
+					(name "Reference") "R")
+				(field
+					(name "Value") "R")
+				(field
+					(name "Footprint")
+				)
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description") "Resistor")
+			)
+			(pins
+				(pin
+					(num "1")
+					(name "")
+					(type "passive")
+				)
+				(pin
+					(num "2")
+					(name "")
+					(type "passive")
+				)
+			)
+		)
+		(libpart
+			(lib "INMP441")
+			(part "INMP441_Microphone_I2S")
+			(description "Módulo Microfone I2S MEMS Omnidirecional INMP441")
+			(docs "https://invensense.tdk.com/wp-content/uploads/2015/02/INMP441.pdf")
+			(fields
+				(field
+					(name "Reference") "M")
+				(field
+					(name "Value") "INMP441")
+				(field
+					(name "Footprint") "INMP441:INMP441_Module_Round")
+				(field
+					(name "Datasheet") "https://invensense.tdk.com/wp-content/uploads/2015/02/INMP441.pdf")
+				(field
+					(name "Description") "Módulo Microfone I2S MEMS Omnidirecional INMP441")
+			)
+			(pins
+				(pin
+					(num "GND")
+					(name "GND")
+					(type "power_in")
+				)
+				(pin
+					(num "L/R")
+					(name "L/R")
+					(type "input")
+				)
+				(pin
+					(num "SCK")
+					(name "SCK")
+					(type "input")
+				)
+				(pin
+					(num "SD")
+					(name "SD")
+					(type "tri_state")
+				)
+				(pin
+					(num "VDD")
+					(name "VDD")
+					(type "power_in")
+				)
+				(pin
+					(num "WS")
+					(name "WS")
+					(type "input")
+				)
+			)
+		)
+		(libpart
+			(lib "sadamppp")
+			(part "ESP32-S3-DEVKITC-1-N8R2")
+			(description "WiFi Development Tools - 802.11 ESP32-S3 general-purpose development board, embeds ESP32-S3-WROOM-1-N8R2, with pin header")
+			(fields
+				(field
+					(name "Reference") "U")
+				(field
+					(name "Value") "ESP32-S3-DEVKITC-1-N8R2")
+				(field
+					(name "Footprint") "sadamppp:ESP32-S3-Wroom-1 N16R8")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description") "WiFi Development Tools - 802.11 ESP32-S3 general-purpose development board, embeds ESP32-S3-WROOM-1-N8R2, with pin header")
+				(field
+					(name "MF") "Espressif Systems")
+				(field
+					(name "Package") "None")
+				(field
+					(name "Price") "None")
+				(field
+					(name "Check_prices") "https://www.snapeda.com/parts/ESP32-S3-DEVKITC-1-N8R2/Espressif+Systems/view-part/?ref=eda")
+				(field
+					(name "STANDARD") "Manufacturer Recommendations")
+				(field
+					(name "PARTREV") "V1")
+				(field
+					(name "SnapEDA_Link") "https://www.snapeda.com/parts/ESP32-S3-DEVKITC-1-N8R2/Espressif+Systems/view-part/?ref=snap")
+				(field
+					(name "MP") "ESP32-S3-DEVKITC-1-N8R2")
+				(field
+					(name "Purchase-URL") "https://www.snapeda.com/api/url_track_click_mouser/?unipart_id=8918256&manufacturer=Espressif Systems&part_name=ESP32-S3-DEVKITC-1-N8R2&search_term=esp32-s3 devkit c")
+				(field
+					(name "Availability") "In Stock")
+				(field
+					(name "MANUFACTURER") "Espressif")
+			)
+			(pins
+				(pin
+					(num "J1_1")
+					(name "+3V3")
+					(type "power_in")
+				)
+				(pin
+					(num "J1_2")
+					(name "+3V3")
+					(type "power_in")
+				)
+				(pin
+					(num "J1_3")
+					(name "RST")
+					(type "input")
+				)
+				(pin
+					(num "J1_4")
+					(name "GPIO4")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_5")
+					(name "GPIO5")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_6")
+					(name "GPIO6")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_7")
+					(name "GPIO7")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_8")
+					(name "GPIO15")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_9")
+					(name "GPIO16")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_10")
+					(name "GPIO17")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_11")
+					(name "GPIO18")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_12")
+					(name "GPIO8")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_13")
+					(name "GPIO3")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_14")
+					(name "GPIO46")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_15")
+					(name "GPIO9")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_16")
+					(name "GPIO10")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_17")
+					(name "GPIO11")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_18")
+					(name "GPIO12")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_19")
+					(name "GPIO13")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_20")
+					(name "GPIO14")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J1_21")
+					(name "5V0")
+					(type "power_in")
+				)
+				(pin
+					(num "J1_22")
+					(name "GND")
+					(type "power_in")
+				)
+				(pin
+					(num "J3_1")
+					(name "GND")
+					(type "power_in")
+				)
+				(pin
+					(num "J3_2")
+					(name "U0TXD/GPIO43")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_3")
+					(name "U0RXD/GPIO44")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_4")
+					(name "GPIO1")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_5")
+					(name "GPIO2")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_6")
+					(name "MTMS/GPIO42")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_7")
+					(name "MTDI/GPIO41")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_8")
+					(name "MTDO/GPIO40")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_9")
+					(name "MTCK/GPIO39")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_10")
+					(name "GPIO38")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_11")
+					(name "GPIO37")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_12")
+					(name "GPIO36")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_13")
+					(name "GPIO35")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_14")
+					(name "GPIO0")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_15")
+					(name "GPIO45")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_16")
+					(name "GPIO48")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_17")
+					(name "GPIO47")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_18")
+					(name "GPIO21")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_19")
+					(name "USB_D+/GPIO20")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_20")
+					(name "USB_D-/GPIO19")
+					(type "bidirectional")
+				)
+				(pin
+					(num "J3_21")
+					(name "GND")
+					(type "power_in")
+				)
+				(pin
+					(num "J3_22")
+					(name "GND")
+					(type "power_in")
+				)
+			)
+		)
+	)
+	(libraries
+		(library
+			(logical "Connector")
+			(uri "${KICAD10_SYMBOL_DIR}/Connector.kicad_symdir")
+		)
+		(library
+			(logical "Detector")
+			(uri "${KIPRJMOD}/Detector.kicad_sym")
+		)
+		(library
+			(logical "Device")
+			(uri "${KICAD10_SYMBOL_DIR}/Device.kicad_symdir")
+		)
+		(library
+			(logical "INMP441")
+			(uri "${KIPRJMOD}/INMP441.kicad_sym")
+		)
+		(library
+			(logical "sadamppp")
+			(uri "${KIPRJMOD}/ESP32-S3-Wroom-1_N16R8.kicad_sym")
+		)
+	)
+	(nets
+		(net
+			(code "1")
+			(name "+3V3")
+			(class "Default")
+			(node
+				(ref "C1")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "FB1")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "FB2")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "R5")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "R6")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "J1_1")
+				(pinfunction "+3V3_J1_1")
+				(pintype "power_in")
+			)
+			(node
+				(ref "U1")
+				(pin "J1_2")
+				(pinfunction "+3V3_J1_2")
+				(pintype "power_in")
+			)
+		)
+		(net
+			(code "2")
+			(name "/BCLK")
+			(class "Default")
+			(node
+				(ref "M1")
+				(pin "SCK")
+				(pinfunction "SCK_SCK")
+				(pintype "input")
+			)
+			(node
+				(ref "M2")
+				(pin "SCK")
+				(pinfunction "SCK_SCK")
+				(pintype "input")
+			)
+			(node
+				(ref "M3")
+				(pin "SCK")
+				(pinfunction "SCK_SCK")
+				(pintype "input")
+			)
+			(node
+				(ref "R1")
+				(pin "2")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "3")
+			(name "/DATA_A")
+			(class "Default")
+			(node
+				(ref "M1")
+				(pin "SD")
+				(pinfunction "SD_SD")
+				(pintype "tri_state")
+			)
+			(node
+				(ref "M2")
+				(pin "SD")
+				(pinfunction "SD_SD")
+				(pintype "tri_state")
+			)
+			(node
+				(ref "R3")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "J1_6")
+				(pinfunction "GPIO6_J1_6")
+				(pintype "bidirectional")
+			)
+		)
+		(net
+			(code "4")
+			(name "/DATA_B")
+			(class "Default")
+			(node
+				(ref "M3")
+				(pin "SD")
+				(pinfunction "SD_SD")
+				(pintype "tri_state")
+			)
+			(node
+				(ref "R4")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "J1_7")
+				(pinfunction "GPIO7_J1_7")
+				(pintype "bidirectional")
+			)
+		)
+		(net
+			(code "5")
+			(name "/LORA_3V3")
+			(class "Default")
+			(node
+				(ref "C10")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "C11")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "C8")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "C9")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "FB2")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "U2")
+				(pin "5")
+				(pinfunction "VCC_5")
+				(pintype "power_in")
+			)
+		)
+		(net
+			(code "6")
+			(name "/LORA_DIO0")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_20")
+				(pinfunction "GPIO14_J1_20")
+				(pintype "bidirectional")
+			)
+			(node
+				(ref "U2")
+				(pin "6")
+				(pinfunction "DIO0_6")
+				(pintype "output")
+			)
+		)
+		(net
+			(code "7")
+			(name "/LORA_DIO1")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_12")
+				(pinfunction "GPIO8_J1_12")
+				(pintype "bidirectional")
+			)
+			(node
+				(ref "U2")
+				(pin "7")
+				(pinfunction "DIO1_7")
+				(pintype "output")
+			)
+		)
+		(net
+			(code "8")
+			(name "/LORA_NSS")
+			(class "Default")
+			(node
+				(ref "R5")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "J1_16")
+				(pinfunction "GPIO10_J1_16")
+				(pintype "bidirectional")
+			)
+			(node
+				(ref "U2")
+				(pin "13")
+				(pinfunction "NSS_13")
+				(pintype "input")
+			)
+		)
+		(net
+			(code "9")
+			(name "/LORA_RST")
+			(class "Default")
+			(node
+				(ref "R6")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "J1_15")
+				(pinfunction "GPIO9_J1_15")
+				(pintype "bidirectional")
+			)
+			(node
+				(ref "U2")
+				(pin "14")
+				(pinfunction "NRESET_14")
+				(pintype "input")
+			)
+		)
+		(net
+			(code "10")
+			(name "/MIC_3V3")
+			(class "Default")
+			(node
+				(ref "C2")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "C3")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "C4")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "C5")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "C6")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "C7")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "FB1")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "M1")
+				(pin "VDD")
+				(pinfunction "VDD_VDD")
+				(pintype "power_in")
+			)
+			(node
+				(ref "M2")
+				(pin "L/R")
+				(pinfunction "L/R_L/R")
+				(pintype "input")
+			)
+			(node
+				(ref "M2")
+				(pin "VDD")
+				(pinfunction "VDD_VDD")
+				(pintype "power_in")
+			)
+			(node
+				(ref "M3")
+				(pin "VDD")
+				(pinfunction "VDD_VDD")
+				(pintype "power_in")
+			)
+		)
+		(net
+			(code "11")
+			(name "/SPI_MISO")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_19")
+				(pinfunction "GPIO13_J1_19")
+				(pintype "bidirectional")
+			)
+			(node
+				(ref "U2")
+				(pin "10")
+				(pinfunction "MISO_10")
+				(pintype "output")
+			)
+		)
+		(net
+			(code "12")
+			(name "/SPI_MOSI")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_17")
+				(pinfunction "GPIO11_J1_17")
+				(pintype "bidirectional")
+			)
+			(node
+				(ref "U2")
+				(pin "11")
+				(pinfunction "MOSI_11")
+				(pintype "input")
+			)
+		)
+		(net
+			(code "13")
+			(name "/SPI_SCK")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_18")
+				(pinfunction "GPIO12_J1_18")
+				(pintype "bidirectional")
+			)
+			(node
+				(ref "U2")
+				(pin "12")
+				(pinfunction "SCK_12")
+				(pintype "input")
+			)
+		)
+		(net
+			(code "14")
+			(name "/WS")
+			(class "Default")
+			(node
+				(ref "M1")
+				(pin "WS")
+				(pinfunction "WS_WS")
+				(pintype "input")
+			)
+			(node
+				(ref "M2")
+				(pin "WS")
+				(pinfunction "WS_WS")
+				(pintype "input")
+			)
+			(node
+				(ref "M3")
+				(pin "WS")
+				(pinfunction "WS_WS")
+				(pintype "input")
+			)
+			(node
+				(ref "R2")
+				(pin "2")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "15")
+			(name "GND")
+			(class "Default")
+			(node
+				(ref "C1")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C10")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C11")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C2")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C3")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C4")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C5")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C6")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C7")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C8")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C9")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "M1")
+				(pin "GND")
+				(pinfunction "GND_GND")
+				(pintype "power_in")
+			)
+			(node
+				(ref "M1")
+				(pin "L/R")
+				(pinfunction "L/R_L/R")
+				(pintype "input")
+			)
+			(node
+				(ref "M2")
+				(pin "GND")
+				(pinfunction "GND_GND")
+				(pintype "power_in")
+			)
+			(node
+				(ref "M3")
+				(pin "GND")
+				(pinfunction "GND_GND")
+				(pintype "power_in")
+			)
+			(node
+				(ref "M3")
+				(pin "L/R")
+				(pinfunction "L/R_L/R")
+				(pintype "input")
+			)
+			(node
+				(ref "R3")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "R4")
+				(pin "2")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "J1_22")
+				(pinfunction "GND_J1_22")
+				(pintype "power_in")
+			)
+			(node
+				(ref "U1")
+				(pin "J3_1")
+				(pinfunction "GND_J3_1")
+				(pintype "power_in")
+			)
+			(node
+				(ref "U1")
+				(pin "J3_21")
+				(pinfunction "GND_J3_21")
+				(pintype "power_in")
+			)
+			(node
+				(ref "U1")
+				(pin "J3_22")
+				(pinfunction "GND_J3_22")
+				(pintype "power_in")
+			)
+			(node
+				(ref "U2")
+				(pin "16")
+				(pinfunction "GND_16")
+				(pintype "power_in")
+			)
+			(node
+				(ref "U2")
+				(pin "2")
+				(pinfunction "GND_2")
+				(pintype "power_in")
+			)
+			(node
+				(ref "U2")
+				(pin "9")
+				(pinfunction "GND_9")
+				(pintype "power_in")
+			)
+		)
+		(net
+			(code "16")
+			(name "Net-(AE1-A)")
+			(class "Default")
+			(node
+				(ref "AE1")
+				(pin "1")
+				(pinfunction "A_1")
+				(pintype "input")
+			)
+			(node
+				(ref "U2")
+				(pin "1")
+				(pinfunction "ANT_1")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "17")
+			(name "Net-(U1-GPIO4)")
+			(class "Default")
+			(node
+				(ref "R1")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "J1_4")
+				(pinfunction "GPIO4_J1_4")
+				(pintype "bidirectional")
+			)
+		)
+		(net
+			(code "18")
+			(name "Net-(U1-GPIO5)")
+			(class "Default")
+			(node
+				(ref "R2")
+				(pin "1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "J1_5")
+				(pinfunction "GPIO5_J1_5")
+				(pintype "bidirectional")
+			)
+		)
+		(net
+			(code "19")
+			(name "Net-(U2-DIO2)")
+			(class "Default")
+			(node
+				(ref "TP1")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U2")
+				(pin "8")
+				(pinfunction "DIO2_8")
+				(pintype "bidirectional")
+			)
+		)
+		(net
+			(code "20")
+			(name "Net-(U2-DIO3)")
+			(class "Default")
+			(node
+				(ref "TP2")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U2")
+				(pin "3")
+				(pinfunction "DIO3_3")
+				(pintype "bidirectional")
+			)
+		)
+		(net
+			(code "21")
+			(name "Net-(U2-DIO4)")
+			(class "Default")
+			(node
+				(ref "TP3")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U2")
+				(pin "4")
+				(pinfunction "DIO4_4")
+				(pintype "bidirectional")
+			)
+		)
+		(net
+			(code "22")
+			(name "Net-(U2-DIO5)")
+			(class "Default")
+			(node
+				(ref "TP4")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U2")
+				(pin "15")
+				(pinfunction "DIO5_15")
+				(pintype "bidirectional")
+			)
+		)
+		(net
+			(code "23")
+			(name "unconnected-(U1-5V0-PadJ1_21)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_21")
+				(pinfunction "5V0_J1_21")
+				(pintype "power_in+no_connect")
+			)
+		)
+		(net
+			(code "24")
+			(name "unconnected-(U1-GPIO0-PadJ3_14)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_14")
+				(pinfunction "GPIO0_J3_14")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "25")
+			(name "unconnected-(U1-GPIO1-PadJ3_4)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_4")
+				(pinfunction "GPIO1_J3_4")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "26")
+			(name "unconnected-(U1-GPIO2-PadJ3_5)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_5")
+				(pinfunction "GPIO2_J3_5")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "27")
+			(name "unconnected-(U1-GPIO3-PadJ1_13)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_13")
+				(pinfunction "GPIO3_J1_13")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "28")
+			(name "unconnected-(U1-GPIO15-PadJ1_8)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_8")
+				(pinfunction "GPIO15_J1_8")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "29")
+			(name "unconnected-(U1-GPIO16-PadJ1_9)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_9")
+				(pinfunction "GPIO16_J1_9")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "30")
+			(name "unconnected-(U1-GPIO17-PadJ1_10)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_10")
+				(pinfunction "GPIO17_J1_10")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "31")
+			(name "unconnected-(U1-GPIO18-PadJ1_11)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_11")
+				(pinfunction "GPIO18_J1_11")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "32")
+			(name "unconnected-(U1-GPIO21-PadJ3_18)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_18")
+				(pinfunction "GPIO21_J3_18")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "33")
+			(name "unconnected-(U1-GPIO35-PadJ3_13)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_13")
+				(pinfunction "GPIO35_J3_13")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "34")
+			(name "unconnected-(U1-GPIO36-PadJ3_12)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_12")
+				(pinfunction "GPIO36_J3_12")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "35")
+			(name "unconnected-(U1-GPIO37-PadJ3_11)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_11")
+				(pinfunction "GPIO37_J3_11")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "36")
+			(name "unconnected-(U1-GPIO38-PadJ3_10)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_10")
+				(pinfunction "GPIO38_J3_10")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "37")
+			(name "unconnected-(U1-GPIO45-PadJ3_15)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_15")
+				(pinfunction "GPIO45_J3_15")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "38")
+			(name "unconnected-(U1-GPIO46-PadJ1_14)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_14")
+				(pinfunction "GPIO46_J1_14")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "39")
+			(name "unconnected-(U1-GPIO47-PadJ3_17)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_17")
+				(pinfunction "GPIO47_J3_17")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "40")
+			(name "unconnected-(U1-GPIO48-PadJ3_16)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_16")
+				(pinfunction "GPIO48_J3_16")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "41")
+			(name "unconnected-(U1-MTCK{slash}GPIO39-PadJ3_9)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_9")
+				(pinfunction "MTCK/GPIO39_J3_9")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "42")
+			(name "unconnected-(U1-MTDI{slash}GPIO41-PadJ3_7)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_7")
+				(pinfunction "MTDI/GPIO41_J3_7")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "43")
+			(name "unconnected-(U1-MTDO{slash}GPIO40-PadJ3_8)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_8")
+				(pinfunction "MTDO/GPIO40_J3_8")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "44")
+			(name "unconnected-(U1-MTMS{slash}GPIO42-PadJ3_6)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_6")
+				(pinfunction "MTMS/GPIO42_J3_6")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "45")
+			(name "unconnected-(U1-RST-PadJ1_3)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J1_3")
+				(pinfunction "RST_J1_3")
+				(pintype "input+no_connect")
+			)
+		)
+		(net
+			(code "46")
+			(name "unconnected-(U1-U0RXD{slash}GPIO44-PadJ3_3)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_3")
+				(pinfunction "U0RXD/GPIO44_J3_3")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "47")
+			(name "unconnected-(U1-U0TXD{slash}GPIO43-PadJ3_2)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_2")
+				(pinfunction "U0TXD/GPIO43_J3_2")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "48")
+			(name "unconnected-(U1-USB_D+{slash}GPIO20-PadJ3_19)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_19")
+				(pinfunction "USB_D+/GPIO20_J3_19")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+		(net
+			(code "49")
+			(name "unconnected-(U1-USB_D-{slash}GPIO19-PadJ3_20)")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "J3_20")
+				(pinfunction "USB_D-/GPIO19_J3_20")
+				(pintype "bidirectional+no_connect")
+			)
+		)
+	)
+)

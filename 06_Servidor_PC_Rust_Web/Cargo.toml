@@ -1,0 +1,20 @@
+[package]
+name = "detector_server_rust"
+version = "0.1.0"
+edition = "2021"
+description = "Servidor de tratamento de áudio em tempo real, TDOA GCC-PHAT e interface Web para o Detector Acústico 3x INMP441 (ESP32-S3)"
+
+[dependencies]
+axum = { version = "0.7", features = ["ws"] }
+futures-util = "0.3"
+hound = "3.5"
+libc = "0.2"
+rustfft = "6.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.35", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "process", "signal"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+

@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BackSense v2.0 — Editor da Planta do Galpão</title>
+  <link rel="stylesheet" href="/style.css" />
+  <style>
+    .cfg-shell {
+      display: grid;
+      grid-template-columns: 350px 1fr;
+      gap: 14px;
+      padding: 14px 16px;
+      height: calc(100vh - 64px);
+    }
+    .cfg-sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .cfg-canvas-pane {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 0;
+    }
+    #canvas-area {
+      flex: 1;
+      background: #070b11;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+    }
+    #roomCanvas {
+      display: block;
+      cursor: default;
+    }
+    .coord-hud {
+      position: absolute;
+      bottom: 10px;
+      right: 12px;
+      background: rgba(11, 15, 23, 0.85);
+      border: 1px solid var(--border);
+      padding: 4px 9px;
+      border-radius: 6px;
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      color: var(--cyan);
+      pointer-events: none;
+    }
+    .element-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 11px;
+      margin-bottom: 6px;
+    }
+    .node-cfg-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--cyan);
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+      font-size: 11px;
+    }
+    .toast-notif {
+      position: fixed;
+      bottom: 18px;
+      right: 20px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      background: var(--bg-card);
+      border: 1px solid var(--green);
+      color: var(--green);
+      opacity: 0;
+      transform: translateY(10px);
+      transition: 0.2s ease;
+      z-index: 200;
+      pointer-events: none;
+    }
+    .toast-notif.show { opacity: 1; transform: translateY(0); }
+    .toast-notif.err { border-color: var(--red); color: var(--red); }
+    @media (max-width: 960px) {
+      .cfg-shell { grid-template-columns: 1fr; height: auto; }
+      #canvas-area { min-height: 420px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">BS</div>
+      <div>
+        <h1>Configurador do Galpão 2D</h1>
+        <p class="subtitle">Posicione nós ESP32, orientações (180°/360°), obstáculos e paredes</p>
+      </div>
+    </div>
+    <nav class="nav-actions">
+      <a class="btn btn-ghost" href="/">← Voltar ao Painel</a>
+      <button class="tab-btn active" id="tool-select" title="Atalho: V">🖱 Selecionar / Mover (V)</button>
+      <button class="tab-btn" id="tool-obstacle" title="Atalho: R">📦 Obstáculo (R)</button>
+      <button class="tab-btn" id="tool-wall" title="Atalho: L">🧱 Parede (L)</button>
+      <label class="check-inline"><input type="checkbox" id="chk-snap" checked /> Grade 0,1 m</label>
+      <button class="btn btn-ghost" id="btn-undo">↩ Desfazer</button>
+      <button class="btn btn-primary" id="btn-save">💾 Salvar no Servidor</button>
+    </nav>
+  </header>
+
+  <main class="cfg-shell">
+    <aside class="panel cfg-sidebar">
+      <div class="card-block">
+        <div class="panel-head"><h2>📏 Dimensões do Ambiente (m)</h2></div>
+        <div class="two-col">
+          <div>
+            <label class="field-label" for="room-width">Largura X (m)</label>
+            <input type="number" id="room-width" class="input-ctrl" step="0.5" min="1" max="150" value="4.0" />
+          </div>
+          <div>
+            <label class="field-label" for="room-height">Comprimento Y (m)</label>
+            <input type="number" id="room-height" class="input-ctrl" step="0.5" min="1" max="150" value="3.0" />
+          </div>
+        </div>
+      </div>
+
+      <div class="card-block">
+        <div class="panel-head">
+          <h2>📡 Nós Acústicos</h2>
+          <button class="btn btn-sm btn-primary" id="btn-add-node">+ Novo Nó</button>
+        </div>
+        <div id="nodes-coords-list"></div>
+      </div>
+
+      <div class="card-block">
+        <div class="panel-head"><h2>📦 Obstáculos / Máquinas</h2></div>
+        <div id="obstacles-list"></div>
+      </div>
+
+      <div class="card-block">
+        <div class="panel-head"><h2>🧱 Paredes / Barreiras</h2></div>
+        <div id="walls-list"></div>
+      </div>
+    </aside>
+
+    <section class="panel cfg-canvas-pane">
+      <div class="inline-row between wrap-row">
+        <span class="hint-sm" id="toolHint">
+          Arraste os nós diretamente na planta ou use os seletores de rotação à esquerda.
+        </span>
+        <span class="hint-sm">Atalhos: [V] Mover | [R] Obstáculo | [L] Parede</span>
+      </div>
+      <div id="canvas-area">
+        <canvas id="roomCanvas"></canvas>
+        <div class="coord-hud" id="coordHud">X: 0.00m | Y: 0.00m</div>
+      </div>
+    </section>
+  </main>
+
+  <div id="notification" class="toast-notif">Configuração salva!</div>
+
+  <script src="/config_room.js"></script>
+</body>
+</html>
+

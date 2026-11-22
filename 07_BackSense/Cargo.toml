@@ -1,0 +1,21 @@
+[package]
+name = "backsense_server"
+version = "2.0.0"
+edition = "2021"
+description = "BackSense v2.0 (NoiseSense + Detector 3x INMP441): Servidor multi-no em Rust para monitoramento espacial 2D, triangulacao SRP-PHAT, filtragem espectral STFT, beamforming, NR-15 em SQLite e interface Web"
+
+[dependencies]
+axum = { version = "0.7", features = ["ws"] }
+futures-util = "0.3"
+hound = "3.5"
+libc = "0.2"
+rusqlite = { version = "0.31", features = ["bundled"] }
+rustfft = "6.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.35", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "process", "signal"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+

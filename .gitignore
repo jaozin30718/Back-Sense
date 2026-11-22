@@ -1,0 +1,44 @@
+# Rust / Cargo
+**/target/
+**/*.rs.bk
+**/*.bk
+
+# SQLite & Bancos de dados
+*.db
+*.db-wal
+*.db-shm
+**/*.db
+**/*.db-wal
+**/*.db-shm
+
+# Gravações de áudio e arquivos de teste temporários
+*.wav
+gravacoes/
+**/gravacoes/
+perfis/perfil_*.json
+**/perfis/perfil_*.json
+
+# IDEs e Editores
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# ESP32 / PlatformIO / Arduino temporários
+.pio/
+.espidf/
+**/build/
+*.bin
+*.elf
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+
+# Logs e arquivos temporários do sistema
+*.log

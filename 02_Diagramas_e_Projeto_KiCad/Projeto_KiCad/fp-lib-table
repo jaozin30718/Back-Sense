@@ -1,0 +1,6 @@
+(fp_lib_table
+	(version 7)
+	(lib (name "Espressif") (type "KiCad") (uri "${KIPRJMOD}/Espressif.pretty") (options "") (descr "Footprints oficiais da Espressif"))
+	(lib (name "sadamppp") (type "KiCad") (uri "${KIPRJMOD}/sadamppp.pretty") (options "") (descr "Footprints sadamppp ESP32-S3-Dev-Board"))
+	(lib (name "INMP441") (type "KiCad") (uri "${KIPRJMOD}/INMP441.pretty") (options "") (descr "Footprints do microfone INMP441"))
+)

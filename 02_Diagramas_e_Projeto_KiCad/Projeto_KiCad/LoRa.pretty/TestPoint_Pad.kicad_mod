@@ -1,0 +1,62 @@
+(footprint "TestPoint_Pad"
+		(layer "B.Cu")
+		(uuid "020fdfec-9239-488f-a3d1-4f6750841d50")
+		(at 108 245)
+		(property "Reference" "TP1"
+			(at 0 -2 0)
+			(layer "B.SilkS")
+			(uuid "8bd84c11-50d0-42b0-b674-50cb86a693b4")
+			(effects
+				(font
+					(size 0.8 0.8)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(property "Value" "DIO2"
+			(at 0 2 0)
+			(layer "B.Fab")
+			(uuid "24516266-d38a-4a37-b8c6-30f574ab2502")
+			(effects
+				(font
+					(size 0.8 0.8)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "0a928d16-c4d0-47a8-8b8c-a9c7276b539a")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "da0277f4-00fe-46a1-b015-682f77667a77")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(duplicate_pad_numbers_are_jumpers no)
+		(pad "1" thru_hole circle
+			(at 0 0)
+			(size 1.8 1.8)
+			(drill 0.9)
+			(layers "*.Cu" "*.Mask")
+			(remove_unused_layers no)
+			(net "Net-(TP1-Pad1)")
+			(uuid "b69c8a43-c997-411b-9012-fe6317fc0b11")
+		)
+		(embedded_fonts no)
+	)

@@ -1,0 +1,13 @@
+# Dependências do Servidor PC Python
+
+# Bibliotecas Python (instalar com: pip install -r requirements.txt)
+numpy>=1.24.0
+
+# Opcional para captura via USB Serial fora do fallback termios/Linux:
+pyserial>=3.5
+
+# Dependências de sistema (Linux / Debian / Ubuntu):
+# - python3-tk      (interface gráfica Tkinter usada em gui_detector.py)
+# - alsa-utils      (fornece 'aplay' para reprodução ao vivo na GUI e CLI)
+# - pulseaudio-utils (opcional: 'paplay' como fallback no servidor CLI)
+

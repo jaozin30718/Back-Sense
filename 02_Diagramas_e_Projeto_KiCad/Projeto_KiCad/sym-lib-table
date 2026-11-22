@@ -1,0 +1,7 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "Detector") (type "KiCad") (uri "${KIPRJMOD}/Detector.kicad_sym") (options "") (descr "Símbolos locais do projeto Detector"))
+	(lib (name "Espressif") (type "KiCad") (uri "${KIPRJMOD}/Espressif.kicad_sym") (options "") (descr "Biblioteca oficial Espressif"))
+	(lib (name "sadamppp") (type "KiCad") (uri "${KIPRJMOD}/ESP32-S3-Wroom-1_N16R8.kicad_sym") (options "") (descr "Biblioteca sadamppp ESP32-S3-Dev-Board"))
+	(lib (name "INMP441") (type "KiCad") (uri "${KIPRJMOD}/inmp441_microphone_i2s.kicad_sym") (options "") (descr "Biblioteca INMP441 jasmohan-narula"))
+)

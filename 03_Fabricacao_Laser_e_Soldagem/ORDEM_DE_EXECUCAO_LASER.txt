@@ -1,0 +1,77 @@
+ORDEM DE EXECUÇÃO DOS ARQUIVOS NA MÁQUINA A LASER (SOLUÇÃO 3: BROCA 1,50 MM)
+=============================================================================
+Placa: Detector Acústico LoRa (150 x 200 mm - Face Simples B.Cu)
+Especificações Mecânicas/Elétricas Implementadas:
+- Furação de componentes: 1,50 mm (drill = 1.50 mm padronizado em 100% dos furos THT da placa).
+- Ilhas de cobre (Pads) - SOLUÇÃO 3 ADAPTADA PARA BROCA DE 1,50 MM:
+  * Conectores e CIs (U1 ESP32, M2, C1..C11, TP1..TP4): Pads Ovais/Oblongos de 2,70 x 2,00 mm
+    - Dimensão entre pinos vizinhos (passo 2,54 mm): 2,00 mm (anel de cobre de 0,25 mm, folga livre de 0,54 mm).
+    - Dimensão perpendicular estendida: 2,70 mm (anel de cobre robusto de 0,60 mm para soldagem firme).
+  * Microfones M1 e M3: Pads Ovais de 2,50 x 2,00 mm (anel de 0,50 mm x 0,25 mm, garantindo isolamento seguro com /WS).
+  * Banco de resistores (R1..R4): Pads de 2,00 x 2,00 mm (pino 1, clearance seguro com /DATA_A) e 2,70 x 2,00 mm (pino 2).
+  * Conector da Antena (AE1): Diâmetro 3,20 mm (furo de 1,50 mm com anel anular de 0,85 mm).
+- Largura das trilhas de dados e clock (/BCLK, /WS, /DATA_A, /DATA_B, GPIO4, GPIO5): 0,80 mm.
+- Largura das trilhas de alimentação e RF (+3V3, /MIC_3V3, Net-(AE1-A)): 1,00 mm.
+- Canaleta de isolamento (gap de ablação): 1,00 mm (folga segura para laser caseiro).
+- Alinhamento da Placa: Rigorosamente centralizada (margens simétricas com erro < 0,03 mm).
+- Equalização Global Absoluta dos microfones (M1, M2, M3): Comprimento físico de 399,104 mm com skew < 0,001 ps.
+- Resoluções de Raster disponíveis: Exclusivamente 2400 DPI e 4800 DPI (antigas 600 e 1200 DPI removidas).
+
+REGRA DE OURO:
+- Você NÃO precisa rodar todos os formatos. SVG, DXF e BMP contêm o MESMO circuito, preparados para softwares diferentes.
+- A GRAVAÇÃO (ablação) deve ser executada SEMPRE ANTES DE QUALQUER CORTE, para garantir que a placa não se mova na mesa.
+
+---------------------------------------------------
+1ª ETAPA: ENQUADRAMENTO E ALINHAMENTO (FRAME)
+---------------------------------------------------
+* Arquivo a utilizar:
+  - DXF/Detector_Laser_CONTORNO_CORTE.dxf  (ou SVG/Detector_Laser_CONTORNO_CORTE.svg)
+* Procedimento:
+  1. Fixe a placa com fita na colmeia da máquina com a face do cobre/tinta voltada PARA CIMA.
+  2. Ajuste o foco do laser rigorosamente na superfície da tinta.
+  3. Execute o comando de FRAME / ENQUADRAMENTO com potência em 0% (ou usando o ponteiro laser vermelho).
+  4. Verifique se o feixe percorre exatamente as bordas de 150 x 200 mm e se a placa está no esquadro.
+
+---------------------------------------------------
+2ª ETAPA: GRAVAÇÃO DO CIRCUITO (ABLAÇÃO DA TINTA)
+---------------------------------------------------
+* Escolha APENAS UM dos arquivos abaixo, de acordo com o software que você usa:
+  - Para LightBurn / Inkscape:
+    SVG/Detector_Laser_NEGATIVO_ESPELHADO.svg  [RECOMENDADO PARA VETORES]
+  - Para controladores CNC / CAD / CAM:
+    DXF/Detector_Laser_B_Cu_Contornos_ESPELHADO.dxf
+  - Para LaserGRBL / Benbox / softwares baseados em Bitmap (Raster):
+    Opção A [★ ULTRA MÁXIMA DEFINIÇÃO: 5,29 µm/px]:
+      BMP/Detector_Laser_NEGATIVO_ESPELHADO_4800DPI.bmp  (128 MB, 28.375 x 37.824 px)
+    Opção B [★ ALTA DEFINIÇÃO BALANCEADA: 10,58 µm/px]:
+      BMP/Detector_Laser_NEGATIVO_ESPELHADO_2400DPI.bmp  (32 MB, 14.188 x 18.912 px)
+
+* Procedimento:
+  1. O arquivo está em modo NEGATIVO: o laser queima onde é PRETO (as canaletas de isolamento de 1,00 mm e os centros dos furos de 1,50 mm) e desliga onde é BRANCO (trilhas, pads ovais e plano de terra).
+  2. O arquivo está ESPELHADO: ao gravar na face virada para cima, os pinos dos componentes baterão perfeitamente na montagem.
+  3. Execute a queima. A tinta preta evaporará exclusivamente ao longo das canaletas de isolamento e furos, revelando o cobre brilhante.
+
+---------------------------------------------------
+3ª ETAPA: CORTE DO CONTORNO DA PLACA (OPCIONAL)
+---------------------------------------------------
+* Arquivo a utilizar:
+  - DXF/Detector_Laser_CONTORNO_CORTE.dxf  (ou SVG/Detector_Laser_CONTORNO_CORTE.svg)
+* Procedimento:
+  1. Execute APENAS se a sua máquina tiver potência para cortar a placa (ex: CO2 de alta potência) ou se desejar apenas marcar um sulco profundo para guilhotina/serra manual.
+  2. Nunca execute esta etapa antes da 2ª etapa, pois a peça pode desalinhar se for solta do material bruto.
+
+---------------------------------------------------
+4ª ETAPA: CORROSÃO QUÍMICA E LIMPEZA (PÓS-LASER)
+---------------------------------------------------
+1. Inspeção Visual: Coloque a placa contra a luz e confirme se as canaletas de isolamento estão com o cobre totalmente exposto e livre de fuligem.
+2. Corrosão: Mergulhe a placa na solução de percloreto de ferro. O ácido dissolverá somente o cobre exposto nas canaletas. O restante permanecerá protegido pela tinta.
+3. Lavagem e Limpeza: Lave a placa com água corrente para interromper a ação do ácido. Em seguida, limpe toda a tinta preta residual usando tíner, acetona ou álcool isopropílico.
+
+---------------------------------------------------
+5ª ETAPA: FURAÇÃO DOS TERMINAIS DOS COMPONENTES (1,00 mm)
+---------------------------------------------------
+* Furação Manual:
+  - O laser e a corrosão deixaram pequenos pontos-guia de 1,00 mm no centro exato de cada ilha oval (pad). Utilize esses pontos para centrar a broca de 1,00 mm sem que ela deslize.
+* Furação por CNC:
+  - Utilize o arquivo de furação padrão Excellon (todos os furos já ajustados para 1,00 mm):
+    Gerber/Detector.drl

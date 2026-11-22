@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BackSense v2.0 — Monitoramento Acústico 2D, SRP-PHAT &amp; DSP</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- Banner Global de Alerta NR-15 / ISO 45001 -->
+  <div id="alertBanner" class="alert-banner hidden" role="alert">
+    <span class="alert-icon">⚠️</span>
+    <span id="alertBannerText">Alerta NR-15 detectado</span>
+    <button class="btn-banner" id="btnBannerReports">Ver Relatórios</button>
+  </div>
+
+  <!-- Barra Superior -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">BS</div>
+      <div>
+        <h1>BackSense <span class="ver-tag">v2.0</span></h1>
+        <p class="subtitle">Monitoramento Espacial Multi-Nó, Triangulação &amp; SRP-PHAT 360°</p>
+      </div>
+    </div>
+
+    <div class="kpi-strip">
+      <div class="kpi-pill">
+        <span class="kpi-lbl">Nós Ativos</span>
+        <strong id="kpiOnline">0/0</strong>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-lbl">SPL Máx (A)</span>
+        <strong id="kpiMaxSpl">— dB(A)</strong>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-lbl">SPL Méd (A)</span>
+        <strong id="kpiAvgSpl">— dB(A)</strong>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-lbl">Dose 8h (NR-15)</span>
+        <strong id="kpiDose8h">—%</strong>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-lbl">Exp. Máx</span>
+        <strong id="kpiMaxExposure">—</strong>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-lbl">NR-15</span>
+        <strong id="kpiNr15" class="nr15-normal">NORMAL</strong>
+      </div>
+      <div class="kpi-pill">
+        <span class="kpi-lbl">Trianguladas</span>
+        <strong id="kpiTriCount">0</strong>
+      </div>
+    </div>
+
+    <nav class="nav-actions">
+      <button class="tab-btn active" id="btnTabFloorplan">🏭 Galpão 2D</button>
+      <button class="tab-btn" id="btnTabEngineering">🎛 Engenharia &amp; Áudio</button>
+      <button class="btn btn-ghost" id="btnOpenReports">📊 Relatórios NR-15</button>
+      <a class="btn btn-ghost" href="/config_room.html">📐 Configurar Galpão</a>
+      <span class="clock-pill" id="liveClock">--:--:--</span>
+      <span class="badge badge-err" id="connBadge">● DESCONECTADO</span>
+    </nav>
+  </header>
+
+  <main class="workspace">
+    <!-- ==================== ABA 1: GALPÃO 2D & NR-15 ==================== -->
+    <section id="viewFloorplan" class="floorplan-grid">
+      <!-- Sidebar Esquerda: Lista de Nós -->
+      <aside class="panel sidebar-left">
+        <div class="panel-head">
+          <h2>📡 Nós Acústicos</h2>
+          <span class="hint-sm">Clique para inspecionar</span>
+        </div>
+        <div id="nodeList" class="node-list">
+          <div class="rec-empty">Aguardando nós do galpão...</div>
+        </div>
+        <div class="sidebar-footer">
+          <button class="btn btn-primary full-width" id="btnGoEngineering">
+            🎛 Abrir Engenharia do Nó Selecionado
+          </button>
+        </div>
+      </aside>
+
+      <!-- Centro: Mapa 2D Interativo -->
+      <section class="panel map-center">
+        <div class="map-toolbar">
+          <div class="toolbar-group">
+            <label class="check-inline"><input type="checkbox" id="chkHeatmap" checked /> Calor Gaussiano (dB)</label>
+            <label class="check-inline"><input type="checkbox" id="chkTriangulation" checked /> Triangulação</label>
+            <label class="check-inline"><input type="checkbox" id="chkRays" checked /> Feixes DoA</label>
+            <label class="check-inline"><input type="checkbox" id="chkGrid" checked /> Grade (m)</label>
+          </div>
+          <div class="toolbar-group">
+            <span class="badge badge-info" id="triangulationBadge">0 fontes</span>
+            <button class="btn btn-sm btn-ghost" id="btnSimOrbit" title="Ativar/Desativar órbita automática no simulador">🌀 Órbita</button>
+            <button class="btn btn-sm btn-ghost" id="btnSimFreeze">⏸ Pausar Mapa</button>
+          </div>
+        </div>
+
+        <div class="map-canvas-area">
+          <div class="map-canvas-wrap">
+            <canvas id="mapCanvas"></canvas>
+            <div class="map-overlay-hint" id="mapSimHint">
+              Modo Simulador 2D ativo: clique na planta para posicionar a fonte sonora virtual
+            </div>
+          </div>
+          <div class="colorbar-wrap" title="Escala NR-15 (dB SPL)">
+            <span class="cb-lbl">130</span>
+            <div class="cb-bar">
+              <div class="cb-mark" style="bottom: 65.4%;" title="85 dB Critical (NR-15)"></div>
+              <div class="cb-mark warn" style="bottom: 63.1%;" title="82 dB Warning"></div>
+            </div>
+            <span class="cb-lbl">30 dB</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Sidebar Direita: Detalhes do Nó Selecionado + Fonte de Entrada -->
+      <aside class="panel sidebar-right">
+        <div class="card-block">
+          <div class="panel-head">
+            <h2>🎯 Nó Selecionado</h2>
+            <span class="badge badge-cyan" id="selNodeBadge">Nó A</span>
+          </div>
+
+          <div class="spl-hero">
+            <div>
+              <span class="spl-lbl">Nível Equivalente / Instantâneo</span>
+              <div class="spl-big" id="selSplVal">— dB</div>
+              <div class="spl-sub">Pico: <strong id="selSplPeak">— dB</strong> | <span id="selDbfs">-90.0 dBFS</span></div>
+            </div>
+            <span class="nr15-chip normal" id="selNr15Tag">NORMAL</span>
+          </div>
+
+          <div class="mini-stats-grid">
+            <div class="mini-stat">
+              <span>DoA Mundo</span>
+              <strong id="selWorldAngle">—°</strong>
+            </div>
+            <div class="mini-stat">
+              <span>DoA Local</span>
+              <strong id="selLocalAngle">—°</strong>
+            </div>
+            <div class="mini-stat">
+              <span>Freq. Dom.</span>
+              <strong id="selDomFreq">— Hz</strong>
+            </div>
+            <div class="mini-stat">
+              <span>Confiança SRP</span>
+              <strong id="selConf">—%</strong>
+            </div>
+          </div>
+
+          <div class="band-meters">
+            <div class="band-row">
+              <span>Graves (20–250 Hz)</span>
+              <div class="band-track"><div class="band-fill low" id="bandLowFill"></div></div>
+              <span class="band-val" id="bandLowVal">—</span>
+            </div>
+            <div class="band-row">
+              <span>Médios (250–2k Hz)</span>
+              <div class="band-track"><div class="band-fill mid" id="bandMidFill"></div></div>
+              <span class="band-val" id="bandMidVal">—</span>
+            </div>
+            <div class="band-row">
+              <span>Agudos (2k–16k Hz)</span>
+              <div class="band-track"><div class="band-fill high" id="bandHighFill"></div></div>
+              <span class="band-val" id="bandHighVal">—</span>
+            </div>
+          </div>
+
+          <div class="net-summary" id="selNetInfo">
+            Protocolo: — | 0 pkt/s | Perda: 0.0%
+          </div>
+        </div>
+
+        <div class="card-block">
+          <div class="panel-head">
+            <h2>🔌 Fonte de Captura</h2>
+          </div>
+
+          <label class="field-label" for="srcKind">Modo de Entrada</label>
+          <select id="srcKind" class="input-ctrl">
+            <option value="udp">UDP Dual (DET3 + AuraSpartial 25B + PTP)</option>
+            <option value="serial">USB Serial (ESP32-S3 Direct)</option>
+            <option value="simulator">Simulador Acústico 2D Multi-Nó</option>
+            <option value="stopped">Pausado / Desconectado</option>
+          </select>
+
+          <div id="boxUdp" class="source-subbox">
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="udpPort">Porta Áudio UDP</label>
+                <input type="number" id="udpPort" class="input-ctrl" value="5005" min="1024" max="65535" />
+              </div>
+              <div>
+                <label class="field-label" for="ptpPort">Porta Sync PTP</label>
+                <input type="number" id="ptpPort" class="input-ctrl" value="5007" min="1024" max="65535" />
+              </div>
+            </div>
+            <label class="field-label" for="defaultNode">Nó Padrão (DET3 sem ID)</label>
+            <input type="text" id="defaultNode" class="input-ctrl" value="Nó A" />
+          </div>
+
+          <div id="boxSerial" class="source-subbox hidden">
+            <label class="field-label" for="serialDevice">Dispositivo Serial</label>
+            <div class="inline-row">
+              <select id="serialDevice" class="input-ctrl"></select>
+              <button class="btn btn-sm btn-ghost" id="btnRefreshPorts" title="Atualizar portas seriais">↻</button>
+            </div>
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="serialBaud">Baud Rate</label>
+                <input type="number" id="serialBaud" class="input-ctrl" value="921600" />
+              </div>
+              <div>
+                <label class="field-label" for="serialNode">Nó Destino</label>
+                <input type="text" id="serialNode" class="input-ctrl" value="Nó A" />
+              </div>
+            </div>
+          </div>
+
+          <div id="boxSim" class="source-subbox hidden">
+            <label class="field-label" for="simSignal">Sinal Simulado</label>
+            <select id="simSignal" class="input-ctrl">
+              <option value="voice">Voz / Impacto Industrial Harmônico</option>
+              <option value="pulse">Pulso Percussivo Curto (Transiente)</option>
+              <option value="chirp">Varredura Banda Larga (Chirp)</option>
+            </select>
+
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="simSourceX">Fonte X (m)</label>
+                <input type="number" id="simSourceX" class="input-ctrl" step="0.1" value="2.0" />
+              </div>
+              <div>
+                <label class="field-label" for="simSourceY">Fonte Y (m)</label>
+                <input type="number" id="simSourceY" class="input-ctrl" step="0.1" value="2.1" />
+              </div>
+            </div>
+
+            <div class="dsp-head" style="margin-top:6px;">
+              <span>SNR Acústico</span>
+              <span id="simSnrLabel">28 dB</span>
+            </div>
+            <input type="range" id="simSnr" min="0" max="45" step="1" value="28" />
+
+            <label class="check-inline" style="margin-top:6px;">
+              <input type="checkbox" id="simAutoOrbit" /> Órbita automática no galpão
+            </label>
+          </div>
+
+          <button class="btn btn-primary full-width" id="btnApplySource" style="margin-top:8px;">
+            Aplicar Fonte de Entrada
+          </button>
+        </div>
+      </aside>
+    </section>
+
+    <!-- ==================== ABA 2: ENGENHARIA & ÁUDIO (NÓ SELECIONADO) ==================== -->
+    <section id="viewEngineering" class="eng-view hidden">
+      <!-- Faixa de Contexto do Nó Selecionado -->
+      <div class="eng-node-bar panel">
+        <div class="inline-row">
+          <strong>🎛 Inspecionando Nó:</strong>
+          <select id="engNodeSelect" class="input-ctrl compact-select"></select>
+          <span class="badge badge-cyan" id="engProtoBadge">—</span>
+        </div>
+        <div class="eng-net-pills">
+          <span id="engPps">0.0 pkt/s</span>
+          <span id="engLoss">Perda: 0.0%</span>
+          <span id="engJitter">Jitter: 0.0 ms</span>
+          <span id="engSr">32000 Hz</span>
+          <span id="engSrcIp">—</span>
+        </div>
+      </div>
+
+      <!-- Medidores VU dos 3 Mics + Saída Processada -->
+      <div class="vu-grid">
+        <div class="card vu-card">
+          <div class="vu-head"><span class="dot m1"></span><strong>M1 (180° Base)</strong><span id="vuM1Text">-90.0 dBFS</span></div>
+          <div class="vu-bar"><div class="vu-fill m1" id="vuM1Fill"></div></div>
+          <div class="vu-sub" id="vuM1Sub">RMS: 0 | Pico: 0</div>
+        </div>
+        <div class="card vu-card">
+          <div class="vu-head"><span class="dot m2"></span><strong>M2 (-60° Sup-Esq)</strong><span id="vuM2Text">-90.0 dBFS</span></div>
+          <div class="vu-bar"><div class="vu-fill m2" id="vuM2Fill"></div></div>
+          <div class="vu-sub" id="vuM2Sub">RMS: 0 | Pico: 0</div>
+        </div>
+        <div class="card vu-card">
+          <div class="vu-head"><span class="dot m3"></span><strong>M3 (+60° Sup-Dir)</strong><span id="vuM3Text">-90.0 dBFS</span></div>
+          <div class="vu-bar"><div class="vu-fill m3" id="vuM3Fill"></div></div>
+          <div class="vu-sub" id="vuM3Sub">RMS: 0 | Pico: 0</div>
+        </div>
+        <div class="card vu-card">
+          <div class="vu-head"><span class="dot proc"></span><strong>Saída Processada (DSP)</strong><span id="vuProcText">-90.0 dBFS</span></div>
+          <div class="vu-bar"><div class="vu-fill proc" id="vuProcFill"></div></div>
+          <div class="vu-sub" id="vuProcSub">AGC: +0.0 dB | Gate: ABERTO</div>
+        </div>
+      </div>
+
+      <!-- Radar Polar + Osciloscópio & FFT -->
+      <div class="eng-main-grid">
+        <!-- Esquerda: Radar SRP-PHAT 360° + Calor dB -->
+        <div class="card radar-card">
+          <div class="card-head-col">
+            <div class="inline-row between">
+              <h3>🧭 Radar Acústico 360° (Local PCB)</h3>
+              <span class="hint-sm">Clique no radar para travar o Beamformer</span>
+            </div>
+            <div class="inline-row wrap-row">
+              <select id="doaAlgo" class="input-ctrl compact-select">
+                <option value="srp_phat">SRP-PHAT (Mapa Polar)</option>
+                <option value="gcc_phat_linear">GCC-PHAT Linear</option>
+              </select>
+              <label class="check-inline"><input type="checkbox" id="visSrpMap" checked /> Mapa SRP</label>
+              <label class="check-inline"><input type="checkbox" id="visHeatmap" checked /> Calor dB</label>
+            </div>
+            <div class="inline-row wrap-row">
+              <select id="heatMode" class="input-ctrl compact-select">
+                <option value="accum">Acumulado (Pico)</option>
+                <option value="instant">Instantâneo</option>
+              </select>
+              <button class="btn btn-sm btn-ghost" id="btnResetHeat">Zerar</button>
+              <label class="inline-row" style="font-size:12px;">
+                Offset SPL:
+                <input type="number" id="splOffsetDb" class="input-ctrl offset-input" min="0" max="130" step="1" value="88" />
+                dB
+              </label>
+            </div>
+          </div>
+
+          <div class="radar-canvas-box">
+            <canvas id="radarCanvas"></canvas>
+          </div>
+
+          <div class="heat-legend-bar">
+            <div class="heat-scale-labels">
+              <span id="heatScaleMin">8 dB SPL</span>
+              <span id="heatScaleMid">45.5 dB SPL</span>
+              <span id="heatScaleMax">83 dB SPL</span>
+            </div>
+            <div class="heat-gradient-track"></div>
+            <div class="heat-readout" id="heatReadout">Pico: — | Passe o cursor no radar</div>
+          </div>
+
+          <div class="doa-readout-box">
+            <div class="doa-angle" id="tdoaAngle">0.0°</div>
+            <div class="doa-desc" id="tdoaDesc">Aguardando evento sonoro...</div>
+            <div class="conf-row">
+              <span>Confiança</span>
+              <div class="conf-track"><div class="conf-fill" id="confFill"></div></div>
+              <strong id="tdoaConf">0%</strong>
+            </div>
+            <div class="tdoa-meta" id="tdoaMeta">
+              Δt12: 0 µs | Δt13: 0 µs | Δt23: 0 µs | Erro Δ: 0.0 µs | VAD: 0 RMS
+            </div>
+          </div>
+        </div>
+
+        <!-- Direita: Osciloscópio, FFT, Escuta e Gravação -->
+        <div class="eng-right-col">
+          <div class="card scope-card">
+            <div class="inline-row between wrap-row">
+              <h3>📈 Forma de Onda &amp; Espectro FFT</h3>
+              <div class="inline-row wrap-row">
+                <label class="check-inline"><input type="checkbox" id="visOsc" checked /> Osc</label>
+                <label class="check-inline"><input type="checkbox" id="visM1" checked /> M1</label>
+                <label class="check-inline"><input type="checkbox" id="visM2" checked /> M2</label>
+                <label class="check-inline"><input type="checkbox" id="visM3" checked /> M3</label>
+                <label class="check-inline"><input type="checkbox" id="visProc" checked /> DSP</label>
+                <select id="scopeGain" class="input-ctrl compact-select">
+                  <option value="1">1×</option>
+                  <option value="2">2×</option>
+                  <option value="4" selected>4×</option>
+                  <option value="8">8×</option>
+                  <option value="16">16×</option>
+                </select>
+                <label class="check-inline"><input type="checkbox" id="visFft" checked /> FFT</label>
+                <label class="check-inline"><input type="checkbox" id="visNoiseSpec" checked /> Ruído</label>
+              </div>
+            </div>
+            <div id="wrapOsc" class="canvas-panel osc-panel">
+              <canvas id="oscCanvas"></canvas>
+            </div>
+            <div id="wrapFft" class="canvas-panel fft-panel">
+              <canvas id="fftCanvas"></canvas>
+            </div>
+          </div>
+
+          <!-- Escuta ao Vivo + Gravação WAV -->
+          <div class="card audio-io-card">
+            <h3>🔊 Escuta ao Vivo &amp; Gravador 4 Canais (.WAV)</h3>
+            <div class="io-grid">
+              <div class="io-col">
+                <label class="field-label" for="listenMode">Canal de Monitoração</label>
+                <select id="listenMode" class="input-ctrl">
+                  <option value="beamformer">Beamformer Direcional + DSP</option>
+                  <option value="m1">Microfone M1 + DSP</option>
+                  <option value="m2">Microfone M2 + DSP</option>
+                  <option value="m3">Microfone M3 + DSP</option>
+                  <option value="stereo_m1_m2">Estéreo Binaural (M1 Esq / M2 Dir)</option>
+                </select>
+
+                <div class="audio-btn-row">
+                  <button class="btn btn-toggle" id="btnBrowserAudio">🔇 Navegador: DESLIGADO</button>
+                  <input type="range" id="browserVol" min="0" max="100" value="80" title="Volume no navegador" />
+                </div>
+
+                <div class="audio-btn-row">
+                  <button class="btn btn-toggle" id="btnAplay">🔈 aplay Linux: DESLIGADO</button>
+                  <span class="hint-sm" id="aplayHint">Saída direta nas caixas do servidor</span>
+                </div>
+              </div>
+
+              <div class="io-col">
+                <div class="inline-row between">
+                  <button class="btn btn-rec" id="btnRecord">⏺ GRAVAR 4 CANAIS (.WAV)</button>
+                  <span class="rec-timer" id="recTimer"></span>
+                </div>
+                <div class="rec-list" id="recList">
+                  <div class="rec-empty">Nenhuma gravação .WAV salva ainda.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Rack DSP Completo + Extração Espectral + Perfis JSON -->
+      <div class="card dsp-card">
+        <h3>🎛 Rack DSP em Tempo Real (Servidor Rust — Nó Selecionado)</h3>
+        <div class="dsp-grid">
+          <div class="dsp-item">
+            <div class="dsp-head">
+              <label class="check-inline"><input type="checkbox" id="bfAuto" checked /> <strong>Beamformer Automático</strong></label>
+              <span id="bfAngleLabel">AUTO</span>
+            </div>
+            <input type="range" id="bfAngle" min="-180" max="180" step="1" value="0" disabled />
+          </div>
+
+          <div class="dsp-item">
+            <div class="dsp-head">
+              <label class="check-inline"><input type="checkbox" id="hpfEnabled" checked /> <strong>Passa-Alta (HPF)</strong></label>
+              <span id="hpfLabel">120 Hz</span>
+            </div>
+            <input type="range" id="hpfHz" min="20" max="500" step="5" value="120" />
+          </div>
+
+          <div class="dsp-item">
+            <div class="dsp-head">
+              <label class="check-inline"><input type="checkbox" id="lpfEnabled" checked /> <strong>Passa-Baixa (LPF)</strong></label>
+              <span id="lpfLabel">12000 Hz</span>
+            </div>
+            <input type="range" id="lpfHz" min="1500" max="15000" step="100" value="12000" />
+          </div>
+
+          <div class="dsp-item">
+            <div class="dsp-head">
+              <label class="check-inline"><input type="checkbox" id="gateEnabled" /> <strong>Noise Gate Suave</strong></label>
+              <span id="gateLabel">-48 dBFS</span>
+            </div>
+            <input type="range" id="gateThresh" min="-70" max="-18" step="1" value="-48" />
+          </div>
+
+          <div class="dsp-item">
+            <div class="dsp-head">
+              <label class="check-inline"><input type="checkbox" id="agcEnabled" checked /> <strong>AGC (Auto Ganho)</strong></label>
+              <span id="agcLabel">Alvo -16 dBFS (máx +18 dB)</span>
+            </div>
+            <div class="dual-sliders">
+              <input type="range" id="agcTarget" min="-30" max="-6" step="1" value="-16" title="Alvo AGC (dBFS)" />
+              <input type="range" id="agcMaxGain" min="0" max="24" step="1" value="18" title="Ganho máximo AGC (dB)" />
+            </div>
+          </div>
+
+          <div class="dsp-item">
+            <div class="dsp-head">
+              <span><strong>Ganho Master</strong></span>
+              <span id="masterGainLabel">+0.0 dB</span>
+            </div>
+            <input type="range" id="masterGain" min="-12" max="24" step="0.5" value="0" />
+          </div>
+
+          <div class="dsp-flags">
+            <label class="check-inline"><input type="checkbox" id="notchEnabled" checked /> Notch Rede (60 / 120 Hz)</label>
+            <label class="check-inline"><input type="checkbox" id="limiterEnabled" checked /> Soft Limiter (tanh)</label>
+            <button class="btn btn-ghost" id="btnResetDsp">Restaurar Padrão</button>
+          </div>
+
+          <!-- Extração Espectral de Ruído (STFT) -->
+          <div class="dsp-spectral">
+            <div class="spectral-top">
+              <label class="check-inline">
+                <input type="checkbox" id="spectralEnabled" />
+                <strong>Subtração Espectral de Ruído de Fundo (STFT + Minimum Statistics)</strong>
+              </label>
+              <span class="badge badge-warn" id="badgeNoiseProfile">SEM PERFIL</span>
+            </div>
+
+            <div class="spectral-actions">
+              <button class="btn btn-primary" id="btnCaptureNoise">🎙 Capturar Ruído (1,5s)</button>
+              <button class="btn btn-ghost" id="btnClearNoise">Limpar Perfil</button>
+              <label class="check-inline">
+                <input type="checkbox" id="spectralAdaptive" />
+                <span>Rastreamento adaptativo contínuo</span>
+              </label>
+            </div>
+
+            <div class="dual-sliders">
+              <div>
+                <div class="dsp-head">
+                  <span>Intensidade da Redução</span>
+                  <span id="spectralStrengthLabel">75%</span>
+                </div>
+                <input type="range" id="spectralStrength" min="0" max="100" step="1" value="75" />
+              </div>
+              <div>
+                <div class="dsp-head">
+                  <span>Piso Espectral (Anti-Distorção)</span>
+                  <span id="spectralFloorLabel">-22 dB</span>
+                </div>
+                <input type="range" id="spectralFloor" min="-36" max="-6" step="1" value="-22" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Perfis de Áudio (JSON) -->
+          <div class="dsp-profiles">
+            <div class="spectral-top">
+              <strong>💾 Perfis de Áudio (Configuração Completa do Sistema)</strong>
+              <span class="profile-status" id="profileStatus">Salvos em perfis/</span>
+            </div>
+            <div class="profile-controls">
+              <input type="text" id="profileNameInput" class="profile-input" placeholder="Nome do perfil (ex.: Metalurgia Turno A)" maxlength="48" />
+              <button class="btn btn-primary" id="btnSaveProfile">Salvar Perfil</button>
+              <button class="btn btn-ghost" id="btnExportProfile">⬇ Exportar JSON</button>
+              <button class="btn btn-ghost" id="btnImportProfile">⬆ Importar JSON</button>
+              <input type="file" id="profileImportFile" accept=".json,application/json" hidden />
+            </div>
+            <div class="rec-list" id="profileList">
+              <div class="rec-empty">Nenhum perfil de áudio salvo em perfis/.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== MODAL: RELATÓRIOS NR-15 / ISO 45001 ==================== -->
+  <div id="reportsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2>📊 Relatórios de Exposição Sonora (NR-15 / ISO 45001)</h2>
+          <p class="subtitle">Persistência local em SQLite (<code>backsense.db</code>) — Integração Energética Leq</p>
+        </div>
+        <button class="btn btn-ghost" id="btnCloseReports">✕ Fechar</button>
+      </div>
+
+      <div class="modal-toolbar">
+        <div class="inline-row">
+          <button class="tab-btn active rep-period-btn" data-period="daily">Hoje (24h)</button>
+          <button class="tab-btn rep-period-btn" data-period="weekly">Semanal (7d)</button>
+          <button class="tab-btn rep-period-btn" data-period="monthly">Mensal (30d)</button>
+        </div>
+        <div class="inline-row">
+          <button class="btn btn-ghost" id="btnFlushReportsNow">💾 Gravar Snapshot Agora</button>
+          <button class="btn btn-primary" id="btnExportCsv">⬇ Exportar CSV</button>
+          <button class="btn btn-ghost" id="btnPrintReport">🖨 Imprimir / PDF</button>
+        </div>
+      </div>
+
+      <div class="rep-kpi-grid">
+        <div class="rep-kpi"><span>LAeq Geral Médio</span><strong id="repAvgLeq">— dB(A)</strong></div>
+        <div class="rep-kpi"><span>Pico Máximo</span><strong id="repMaxPeak">— dB(A)</strong></div>
+        <div class="rep-kpi"><span>Dose Projetada 8h</span><strong id="repDose8h">—%</strong></div>
+        <div class="rep-kpi"><span>Exp. Máx Permitida</span><strong id="repMaxExposure">—</strong></div>
+        <div class="rep-kpi"><span>Alertas NR-15</span><strong id="repAlertCount">0</strong></div>
+        <div class="rep-kpi"><span>Conformidade (85 dBA)</span><strong id="repCompliance">—</strong></div>
+      </div>
+
+      <div class="rep-chart-box">
+        <canvas id="reportChart"></canvas>
+      </div>
+
+      <div class="rep-tables-grid">
+        <div class="rep-table-wrap">
+          <h3>⚠️ Alertas Recentes</h3>
+          <table class="data-table">
+            <thead>
+              <tr><th>Horário</th><th>Nó</th><th>Nível</th><th>SPL</th><th>Descrição</th></tr>
+            </thead>
+            <tbody id="repAlertsBody"></tbody>
+          </table>
+        </div>
+        <div class="rep-table-wrap">
+          <h3>🧾 Histórico Agregado (Leq por Intervalo)</h3>
+          <table class="data-table">
+            <thead>
+              <tr><th>Intervalo</th><th>Nó</th><th>Leq (dB)</th><th>Pico (dB)</th><th>Eventos</th></tr>
+            </thead>
+            <tbody id="repHistoryBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
+

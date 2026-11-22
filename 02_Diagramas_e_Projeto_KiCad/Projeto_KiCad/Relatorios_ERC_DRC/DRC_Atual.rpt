@@ -1,0 +1,511 @@
+** Drc report for Detector.kicad_pcb **
+** Created on 2026-11-14T16:55:40 **
+** Report includes: Errors, Warnings **
+
+** Found 120 DRC violations **
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(93.9177 mm, 145.0733 mm): Segmento de R1 em B.Silkscreen
+    @(98.3777 mm, 144.1533 mm): Ilha PTH 2 [/BCLK] de R1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(93.9177 mm, 145.7733 mm): Segmento de R2 em B.Silkscreen
+    @(98.3777 mm, 146.6933 mm): Ilha PTH 2 [/WS] de R2
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6377 mm, 135.2183 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 136.5333 mm): Ilha PTH J1_1 [+3V3] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(93.9177 mm, 143.2333 mm): Segmento de R1 em B.Silkscreen
+    @(98.3777 mm, 144.1533 mm): Ilha PTH 2 [/BCLK] de R1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(93.9177 mm, 147.6133 mm): Segmento de R2 em B.Silkscreen
+    @(98.3777 mm, 146.6933 mm): Ilha PTH 2 [/WS] de R2
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(93.9177 mm, 148.3133 mm): Segmento de R3 em B.Silkscreen
+    @(98.3777 mm, 149.2333 mm): Ilha PTH 2 [GND] de R3
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(93.9177 mm, 150.1533 mm): Segmento de R3 em B.Silkscreen
+    @(98.3777 mm, 149.2333 mm): Ilha PTH 2 [GND] de R3
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(93.9177 mm, 150.8533 mm): Segmento de R4 em B.Silkscreen
+    @(98.3777 mm, 151.7733 mm): Ilha PTH 2 [GND] de R4
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(93.9177 mm, 152.6933 mm): Segmento de R4 em B.Silkscreen
+    @(98.3777 mm, 151.7733 mm): Ilha PTH 2 [GND] de R4
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 136.5333 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 136.5333 mm): Ilha PTH J3_1 [GND] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 139.0733 mm): Ilha PTH J3_2 [unconnected-(U1-U0TXD/GPIO43-PadJ3_2)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 141.6133 mm): Ilha PTH J3_3 [unconnected-(U1-U0RXD/GPIO44-PadJ3_3)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 144.1533 mm): Ilha PTH J3_4 [unconnected-(U1-GPIO1-PadJ3_4)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 146.6933 mm): Ilha PTH J3_5 [unconnected-(U1-GPIO2-PadJ3_5)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 149.2333 mm): Ilha PTH J3_6 [unconnected-(U1-MTMS/GPIO42-PadJ3_6)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 151.7733 mm): Ilha PTH J3_7 [unconnected-(U1-MTDI/GPIO41-PadJ3_7)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 154.3133 mm): Ilha PTH J3_8 [unconnected-(U1-MTDO/GPIO40-PadJ3_8)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 156.8533 mm): Ilha PTH J3_9 [unconnected-(U1-MTCK/GPIO39-PadJ3_9)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 159.3933 mm): Ilha PTH J3_10 [unconnected-(U1-GPIO38-PadJ3_10)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 161.9333 mm): Ilha PTH J3_11 [unconnected-(U1-GPIO37-PadJ3_11)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 164.4733 mm): Ilha PTH J3_12 [unconnected-(U1-GPIO36-PadJ3_12)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 167.0133 mm): Ilha PTH J3_13 [unconnected-(U1-GPIO35-PadJ3_13)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 169.5533 mm): Ilha PTH J3_14 [unconnected-(U1-GPIO0-PadJ3_14)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 172.0933 mm): Ilha PTH J3_15 [unconnected-(U1-GPIO45-PadJ3_15)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 174.6333 mm): Ilha PTH J3_16 [unconnected-(U1-GPIO48-PadJ3_16)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 177.1733 mm): Ilha PTH J3_17 [unconnected-(U1-GPIO47-PadJ3_17)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 179.7133 mm): Ilha PTH J3_18 [unconnected-(U1-GPIO21-PadJ3_18)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 182.2533 mm): Ilha PTH J3_19 [unconnected-(U1-USB_D+/GPIO20-PadJ3_19)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 184.7933 mm): Ilha PTH J3_20 [unconnected-(U1-USB_D-/GPIO19-PadJ3_20)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 187.3333 mm): Ilha PTH J3_21 [GND] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(60.9777 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(59.5977 mm, 189.8733 mm): Ilha PTH J3_22 [GND] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 164.4733 mm): Ilha PTH J1_12 [unconnected-(U1-GPIO8-PadJ1_12)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 167.0133 mm): Ilha PTH J1_13 [unconnected-(U1-GPIO3-PadJ1_13)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 169.5533 mm): Ilha PTH J1_14 [unconnected-(U1-GPIO46-PadJ1_14)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 172.0933 mm): Ilha PTH J1_15 [unconnected-(U1-GPIO9-PadJ1_15)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 174.6333 mm): Ilha PTH J1_16 [unconnected-(U1-GPIO10-PadJ1_16)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 177.1733 mm): Ilha PTH J1_17 [unconnected-(U1-GPIO11-PadJ1_17)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 179.7133 mm): Ilha PTH J1_18 [unconnected-(U1-GPIO12-PadJ1_18)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 182.2533 mm): Ilha PTH J1_19 [unconnected-(U1-GPIO13-PadJ1_19)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 184.7933 mm): Ilha PTH J1_20 [unconnected-(U1-GPIO14-PadJ1_20)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 187.3333 mm): Ilha PTH J1_21 [unconnected-(U1-5V0-PadJ1_21)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 189.8733 mm): Ilha PTH J1_22 [GND] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 151.7733 mm): Ilha PTH J1_7 [/DATA_B] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 154.3133 mm): Ilha PTH J1_8 [unconnected-(U1-GPIO15-PadJ1_8)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 156.8533 mm): Ilha PTH J1_9 [unconnected-(U1-GPIO16-PadJ1_9)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 159.3933 mm): Ilha PTH J1_10 [unconnected-(U1-GPIO17-PadJ1_10)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 161.9333 mm): Ilha PTH J1_11 [unconnected-(U1-GPIO18-PadJ1_11)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 139.0733 mm): Ilha PTH J1_2 [+3V3] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 141.6133 mm): Ilha PTH J1_3 [unconnected-(U1-RST-PadJ1_3)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 144.1533 mm): Ilha PTH J1_4 [Net-(U1-GPIO4)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 146.6933 mm): Ilha PTH J1_5 [Net-(U1-GPIO5)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(83.6177 mm, 137.8033 mm): Segmento de U1 em B.Silkscreen
+    @(84.9977 mm, 149.2333 mm): Ilha PTH J1_6 [/DATA_A] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 136.5333 mm): Ilha PTH J3_1 [GND] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 139.0733 mm): Ilha PTH J3_2 [unconnected-(U1-U0TXD/GPIO43-PadJ3_2)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 141.6133 mm): Ilha PTH J3_3 [unconnected-(U1-U0RXD/GPIO44-PadJ3_3)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 144.1533 mm): Ilha PTH J3_4 [unconnected-(U1-GPIO1-PadJ3_4)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 146.6933 mm): Ilha PTH J3_5 [unconnected-(U1-GPIO2-PadJ3_5)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 149.2333 mm): Ilha PTH J3_6 [unconnected-(U1-MTMS/GPIO42-PadJ3_6)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 151.7733 mm): Ilha PTH J3_7 [unconnected-(U1-MTDI/GPIO41-PadJ3_7)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 154.3133 mm): Ilha PTH J3_8 [unconnected-(U1-MTDO/GPIO40-PadJ3_8)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 156.8533 mm): Ilha PTH J3_9 [unconnected-(U1-MTCK/GPIO39-PadJ3_9)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 159.3933 mm): Ilha PTH J3_10 [unconnected-(U1-GPIO38-PadJ3_10)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 161.9333 mm): Ilha PTH J3_11 [unconnected-(U1-GPIO37-PadJ3_11)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 164.4733 mm): Ilha PTH J3_12 [unconnected-(U1-GPIO36-PadJ3_12)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 167.0133 mm): Ilha PTH J3_13 [unconnected-(U1-GPIO35-PadJ3_13)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 169.5533 mm): Ilha PTH J3_14 [unconnected-(U1-GPIO0-PadJ3_14)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 172.0933 mm): Ilha PTH J3_15 [unconnected-(U1-GPIO45-PadJ3_15)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 174.6333 mm): Ilha PTH J3_16 [unconnected-(U1-GPIO48-PadJ3_16)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 177.1733 mm): Ilha PTH J3_17 [unconnected-(U1-GPIO47-PadJ3_17)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 179.7133 mm): Ilha PTH J3_18 [unconnected-(U1-GPIO21-PadJ3_18)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 182.2533 mm): Ilha PTH J3_19 [unconnected-(U1-USB_D+/GPIO20-PadJ3_19)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 184.7933 mm): Ilha PTH J3_20 [unconnected-(U1-USB_D-/GPIO19-PadJ3_20)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 187.3333 mm): Ilha PTH J3_21 [GND] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(59.5977 mm, 189.8733 mm): Ilha PTH J3_22 [GND] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 164.4733 mm): Ilha PTH J1_12 [unconnected-(U1-GPIO8-PadJ1_12)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 167.0133 mm): Ilha PTH J1_13 [unconnected-(U1-GPIO3-PadJ1_13)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 169.5533 mm): Ilha PTH J1_14 [unconnected-(U1-GPIO46-PadJ1_14)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 172.0933 mm): Ilha PTH J1_15 [unconnected-(U1-GPIO9-PadJ1_15)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 174.6333 mm): Ilha PTH J1_16 [unconnected-(U1-GPIO10-PadJ1_16)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 177.1733 mm): Ilha PTH J1_17 [unconnected-(U1-GPIO11-PadJ1_17)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 179.7133 mm): Ilha PTH J1_18 [unconnected-(U1-GPIO12-PadJ1_18)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 182.2533 mm): Ilha PTH J1_19 [unconnected-(U1-GPIO13-PadJ1_19)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 184.7933 mm): Ilha PTH J1_20 [unconnected-(U1-GPIO14-PadJ1_20)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 187.3333 mm): Ilha PTH J1_21 [unconnected-(U1-5V0-PadJ1_21)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 189.8733 mm): Ilha PTH J1_22 [GND] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 151.7733 mm): Ilha PTH J1_7 [/DATA_B] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 154.3133 mm): Ilha PTH J1_8 [unconnected-(U1-GPIO15-PadJ1_8)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 156.8533 mm): Ilha PTH J1_9 [unconnected-(U1-GPIO16-PadJ1_9)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 159.3933 mm): Ilha PTH J1_10 [unconnected-(U1-GPIO17-PadJ1_10)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 161.9333 mm): Ilha PTH J1_11 [unconnected-(U1-GPIO18-PadJ1_11)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 136.5333 mm): Ilha PTH J1_1 [+3V3] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 139.0733 mm): Ilha PTH J1_2 [+3V3] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 141.6133 mm): Ilha PTH J1_3 [unconnected-(U1-RST-PadJ1_3)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 144.1533 mm): Ilha PTH J1_4 [Net-(U1-GPIO4)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 146.6933 mm): Ilha PTH J1_5 [Net-(U1-GPIO5)] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(86.2677 mm, 134.6233 mm): Retângulo de U1 em B.Silkscreen
+    @(84.9977 mm, 149.2333 mm): Ilha PTH J1_6 [/DATA_A] de U1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(21.1077 mm, 126.2383 mm): Texto do footprint de M2 (INMP441)
+    @(21.1077 mm, 127.9283 mm): Ilha PTH WS [/WS] de M2
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(18.5677 mm, 129.7383 mm): Texto do footprint de M2 (L/R)
+    @(18.5677 mm, 127.9283 mm): Ilha PTH L/R [/MIC_3V3] de M2
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(21.1077 mm, 126.2383 mm): Texto do footprint de M2 (INMP441)
+    @(18.5677 mm, 127.9283 mm): Ilha PTH L/R [/MIC_3V3] de M2
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(21.1077 mm, 126.2383 mm): Texto do footprint de M2 (INMP441)
+    @(23.6477 mm, 127.9283 mm): Ilha PTH SCK [/BCLK] de M2
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(21.1077 mm, 129.7383 mm): Texto do footprint de M2 (WS)
+    @(21.1077 mm, 127.9283 mm): Ilha PTH WS [/WS] de M2
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(23.6477 mm, 129.7383 mm): Texto do footprint de M2 (SCK)
+    @(23.6477 mm, 127.9283 mm): Ilha PTH SCK [/BCLK] de M2
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(87.7977 mm, 26.1983 mm): Texto do footprint de M1 (INMP441)
+    @(86.1077 mm, 23.6583 mm): Ilha PTH L/R [GND] de M1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(87.7977 mm, 26.1983 mm): Texto do footprint de M1 (INMP441)
+    @(86.1077 mm, 26.1983 mm): Ilha PTH WS [/WS] de M1
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(87.7977 mm, 26.1983 mm): Texto do footprint de M1 (INMP441)
+    @(86.1077 mm, 28.7383 mm): Ilha PTH SCK [/BCLK] de M1
+[lib_footprint_mismatch]: O footprint 'C_Radial_D6.3mm_H5.0mm_P2.50mm' não corresponde à cópia na biblioteca 'Capacitor_THT'
+    Local override; warning
+    @(20.7977 mm, 143.6983 mm): Footprint C4
+[lib_footprint_mismatch]: O footprint 'R_Axial_DIN0204_L3.6mm_D1.6mm_P5.08mm_Horizontal' não corresponde à cópia na biblioteca 'Resistor_THT'
+    Local override; warning
+    @(93.2977 mm, 144.1533 mm): Footprint R1
+[lib_footprint_mismatch]: O footprint 'R_Axial_DIN0204_L3.6mm_D1.6mm_P5.08mm_Horizontal' não corresponde à cópia na biblioteca 'Resistor_THT'
+    Local override; warning
+    @(93.2977 mm, 146.6933 mm): Footprint R2
+[lib_footprint_mismatch]: O footprint 'C_Radial_D6.3mm_H5.0mm_P2.50mm' não corresponde à cópia na biblioteca 'Capacitor_THT'
+    Local override; warning
+    @(52.2977 mm, 114.1983 mm): Footprint C1
+[lib_footprint_mismatch]: O footprint 'C_Radial_D6.3mm_H5.0mm_P2.50mm' não corresponde à cópia na biblioteca 'Capacitor_THT'
+    Local override; warning
+    @(104.7020 mm, 202.0000 mm): Footprint C9
+[lib_footprint_mismatch]: O footprint 'C_Radial_D6.3mm_H5.0mm_P2.50mm' não corresponde à cópia na biblioteca 'Capacitor_THT'
+    Local override; warning
+    @(153.2977 mm, 135.1983 mm): Footprint C7
+[lib_footprint_mismatch]: O footprint 'C_Radial_D6.3mm_H5.0mm_P2.50mm' não corresponde à cópia na biblioteca 'Capacitor_THT'
+    Local override; warning
+    @(29.2977 mm, 114.1983 mm): Footprint C5
+[lib_footprint_mismatch]: O footprint 'C_Radial_D6.3mm_H5.0mm_P2.50mm' não corresponde à cópia na biblioteca 'Capacitor_THT'
+    Local override; warning
+    @(104.7020 mm, 194.0000 mm): Footprint C8
+[lib_footprint_mismatch]: O footprint 'C_Radial_D6.3mm_H5.0mm_P2.50mm' não corresponde à cópia na biblioteca 'Capacitor_THT'
+    Local override; warning
+    @(21.2977 mm, 114.1983 mm): Footprint C6
+[lib_footprint_mismatch]: O footprint 'C_Radial_D6.3mm_H5.0mm_P2.50mm' não corresponde à cópia na biblioteca 'Capacitor_THT'
+    Local override; warning
+    @(37.2977 mm, 114.1983 mm): Footprint C2
+[lib_footprint_mismatch]: O footprint 'C_Radial_D6.3mm_H5.0mm_P2.50mm' não corresponde à cópia na biblioteca 'Capacitor_THT'
+    Local override; warning
+    @(93.2977 mm, 26.1983 mm): Footprint C3
+[lib_footprint_mismatch]: O footprint 'R_Axial_DIN0204_L3.6mm_D1.6mm_P5.08mm_Horizontal' não corresponde à cópia na biblioteca 'Resistor_THT'
+    Local override; warning
+    @(93.2977 mm, 149.2333 mm): Footprint R3
+[lib_footprint_mismatch]: O footprint 'C_Radial_D6.3mm_H5.0mm_P2.50mm' não corresponde à cópia na biblioteca 'Capacitor_THT'
+    Local override; warning
+    @(141.7020 mm, 196.0000 mm): Footprint C10
+[lib_footprint_mismatch]: O footprint 'C_Radial_D6.3mm_H5.0mm_P2.50mm' não corresponde à cópia na biblioteca 'Capacitor_THT'
+    Local override; warning
+    @(132.7020 mm, 196.0000 mm): Footprint C11
+[lib_footprint_mismatch]: O footprint 'R_Axial_DIN0204_L3.6mm_D1.6mm_P5.08mm_Horizontal' não corresponde à cópia na biblioteca 'Resistor_THT'
+    Local override; warning
+    @(93.2977 mm, 151.7733 mm): Footprint R4
+
+** Found 7 unconnected pads **
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(98.3777 mm, 149.2333 mm): Ilha PTH 2 [GND] de R3
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(112.2570 mm, 164.5000 mm): Ilha 9 [GND] de U2 no B.Cu
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+    @(10.5000 mm, 10.5000 mm): Zona [GND] no B.Cu, prioridade 0
+
+** Found 0 Footprint errors **
+
+** Ignored checks **
+    - Footprint has no courtyard defined
+    - Track endpoint not centered on via
+    - Tuning profile track geometries
+    - Footprint doesn't match symbol's footprint filters
+    - Footprint component type doesn't match footprint pads
+
+** End of Report **
