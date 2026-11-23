@@ -344,8 +344,21 @@
       $("mapSimHint").classList.toggle("hidden", d.source_config.kind !== "simulator");
     }
 
-    // Rede Aba 2 (Engenharia)
+    // Rede Aba 2 (Engenharia) & MQTT
     const net = d.network;
+    if (d.mqtt) {
+      const m = d.mqtt;
+      const mb = $("mqttStatusBadge");
+      mb.className = `badge ${m.broker_running ? "badge-ok" : "badge-err"}`;
+      mb.textContent = `MQTT :${m.listen_port || 1883} • ${m.clients_connected || 0} cli${m.external_connected ? " + Ext" : ""}`;
+      $("mqttLastEvent").textContent = m.last_topic
+        ? `${m.last_topic} (${m.messages_relayed || 0} msgs)`
+        : `Mensagens MQTT: ${m.messages_relayed || 0}`;
+      const extInp = $("mqttExternalInput");
+      if (extInp && m.external_broker && !extInp.dataset.touched && document.activeElement !== extInp && !extInp.value) {
+        extInp.value = m.external_broker;
+      }
+    }
     if (net) {
       $("engProtoBadge").textContent = net.protocol || "—";
       $("engPps").textContent = `${(net.pps || 0).toFixed(1)} pkt/s`;
@@ -434,23 +447,25 @@
       card.className = `node-card ${n.online ? "online " + cls : ""} ${n.node_id === selectedNodeId ? "selected" : ""}`;
       card.style.borderLeftColor = n.online ? undefined : "#475569";
 
-      const splTxt = n.online ? `${n.spl_db.toFixed(1)} dB` : "OFFLINE";
+      const splTxt = !n.online ? "OFFLINE" : n.paused ? "PAUSADO" : `${n.spl_db.toFixed(1)} dB`;
       const angleTxt = n.online ? `${n.world_angle_deg.toFixed(0)}° (L ${n.local_angle_deg.toFixed(0)}°)` : "—";
+      const rssiTxt = n.rssi_dbm ? `${n.rssi_dbm} dBm` : "—";
+      const p2pTxt = `P2P:${n.peers_count || 0}${n.mqtt_connected ? " • MQTT" : ""}`;
       card.innerHTML = `
         <div class="nc-top">
           <span class="nc-title">
-            <span class="status-dot ${n.online ? "on" : ""}" style="${n.online ? `background:${color};box-shadow:0 0 8px ${color}` : ""}"></span>
+            <span class="status-dot ${n.online ? "on" : ""}" style="${n.online ? `background:${n.paused ? "#ffb300" : color};box-shadow:0 0 8px ${n.paused ? "#ffb300" : color}` : ""}"></span>
             ${escapeHtml(n.node_id)}
           </span>
           <span class="nc-spl">${splTxt}</span>
         </div>
         <div class="nc-meta">
           <span>(${n.x.toFixed(1)}m, ${n.y.toFixed(1)}m) • ${escapeHtml(n.mode)}°</span>
-          <span>${escapeHtml(n.protocol)}</span>
+          <span>${escapeHtml(n.codec_mode || n.protocol)}</span>
         </div>
         <div class="nc-meta">
-          <span>DoA Mundo: ${angleTxt}</span>
-          <span>${n.pps.toFixed(0)} pps</span>
+          <span>DoA: ${angleTxt} • ${p2pTxt}</span>
+          <span>${n.pps.toFixed(0)} pps | ${rssiTxt}</span>
         </div>
       `;
       card.addEventListener("click", () => selectNode(n.node_id));
@@ -485,14 +500,14 @@
 
   function updateSelectedNodeInspector(n) {
     $("selNodeBadge").textContent = n.node_id;
-    $("selSplVal").textContent = n.online ? `${n.spl_db.toFixed(1)} dB` : "OFFLINE";
+    $("selSplVal").textContent = !n.online ? "OFFLINE" : n.paused ? "PAUSADO" : `${n.spl_db.toFixed(1)} dB`;
     $("selSplPeak").textContent = n.online ? `${n.spl_peak_db.toFixed(1)} dB` : "— dB";
     $("selDbfs").textContent = `${n.dbfs.toFixed(1)} dBFS`;
 
-    const lv = n.online ? nr15Class(n.spl_db) : "normal";
+    const lv = !n.online ? "normal" : n.paused ? "warning" : nr15Class(n.spl_db);
     const chip = $("selNr15Tag");
     chip.className = `nr15-chip ${lv}`;
-    chip.textContent = !n.online ? "OFFLINE" : lv === "critical" ? "CRÍTICO" : lv === "warning" ? "ALERTA" : "NORMAL";
+    chip.textContent = !n.online ? "OFFLINE" : n.paused ? "PAUSADO" : lv === "critical" ? "CRÍTICO" : lv === "warning" ? "ALERTA" : "NORMAL";
 
     $("selWorldAngle").textContent = n.online ? `${n.world_angle_deg.toFixed(1)}°` : "—°";
     $("selLocalAngle").textContent = n.online ? `${n.local_angle_deg >= 0 ? "+" : ""}${n.local_angle_deg.toFixed(1)}°` : "—°";
@@ -508,6 +523,24 @@
     $("bandHighVal").textContent = `${b[2].toFixed(0)} dB`;
 
     $("selNetInfo").textContent = `Proto: ${n.protocol} | ${n.sample_rate || 0} Hz | ${n.pps.toFixed(0)} pkt/s | Perda: ${n.loss_pct.toFixed(2)}%`;
+
+    // Painel de controle remoto ESP32 & P2P
+    const peers = Number(n.peers_count || 0);
+    const gainDb = Number(n.gain_db || 0);
+    const codecMode = n.codec_mode || "DET5";
+    const rssiTxt = n.rssi_dbm ? `${n.rssi_dbm} dBm` : "—";
+    const statusTxt = !n.online ? "OFFLINE" : n.paused ? "PAUSADO" : "ATIVO";
+    const ledTxt = n.led_blinking ? " • 💡 LED" : "";
+
+    $("remP2pBadge").className = `badge ${peers > 0 ? "badge-ok" : ""}`;
+    $("remP2pBadge").textContent = `P2P: ${peers} ${peers === 1 ? "par" : "pares"}`;
+    $("remNodeStatus").textContent = `${n.node_id}: ${statusTxt} | ${codecMode} | Ganho ${gainDb >= 0 ? "+" : ""}${gainDb} dB | Wi-Fi ${rssiTxt}${ledTxt}`;
+
+    const btnPause = $("btnRemPause");
+    btnPause.classList.toggle("on", !!n.paused);
+    btnPause.textContent = n.paused ? "▶ Retomar" : "⏸ Pausar";
+    $("btnRemCodec").textContent = `🔀 Codec: ${codecMode}`;
+    $("remGainVal").textContent = `${gainDb >= 0 ? "+" : ""}${gainDb} dB`;
   }
 
   // ==================== CONTROLES DE FONTE & SIMULADOR ====================
@@ -2251,6 +2284,68 @@
       window.location.href = `/api/reports/csv?period=${encodeURIComponent(currentReportPeriod)}`;
     });
     $("btnPrintReport").addEventListener("click", () => window.print());
+
+    // Controle Remoto ESP32 & P2P
+    const getSelectedNodeObj = () => {
+      const nodes = (latestTelemetry && latestTelemetry.nodes) || [];
+      return nodes.find((x) => x.node_id === selectedNodeId) || nodes[0] || null;
+    };
+    const sendRemoteControl = async (action, value = 0, forceTarget = null) => {
+      const targetMode = $("remTarget") ? $("remTarget").value : "selected";
+      const targetNode = forceTarget || (targetMode === "ALL" ? "ALL" : selectedNodeId);
+      const payload = { cmd: "remote_control", target_node: targetNode, action, value };
+      if (wsTelem && wsTelem.readyState === WebSocket.OPEN) {
+        sendCommand(payload);
+      } else {
+        await fetch("/api/remote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target_node: targetNode, action, value }),
+        });
+      }
+    };
+
+    $("btnRemPause").addEventListener("click", () => {
+      const cur = getSelectedNodeObj();
+      const isPaused = !!(cur && cur.paused);
+      const targetMode = $("remTarget").value;
+      if (targetMode === "ALL") {
+        sendRemoteControl("p2p_sync_pause", isPaused ? 0 : 1, "ALL");
+      } else {
+        sendRemoteControl(isPaused ? "resume" : "pause", 0);
+      }
+    });
+    $("btnRemBlink").addEventListener("click", () => sendRemoteControl("blink", 30));
+    $("btnRemP2pBlink").addEventListener("click", () => sendRemoteControl("p2p_sync_blink", 30, "ALL"));
+    $("btnRemCodec").addEventListener("click", () => {
+      const cur = getSelectedNodeObj();
+      const nextUseAdpcm = cur && cur.codec_mode === "DET5" ? 0 : 1;
+      sendRemoteControl("set_codec", nextUseAdpcm);
+    });
+    $("btnRemGainDown").addEventListener("click", () => {
+      const cur = getSelectedNodeObj();
+      const nextGain = Math.max(-6, Math.min(18, Number((cur && cur.gain_db) || 0) - 3));
+      sendRemoteControl("set_gain", nextGain);
+    });
+    $("btnRemGainUp").addEventListener("click", () => {
+      const cur = getSelectedNodeObj();
+      const nextGain = Math.max(-6, Math.min(18, Number((cur && cur.gain_db) || 0) + 3));
+      sendRemoteControl("set_gain", nextGain);
+    });
+    $("btnRemReelect").addEventListener("click", () => sendRemoteControl("reelect", 0));
+    $("btnRemReboot").addEventListener("click", () => {
+      const tgt = $("remTarget").value === "ALL" ? "TODOS os ESP32s" : selectedNodeId;
+      if (window.confirm(`Reiniciar remotamente ${tgt}?`)) {
+        sendRemoteControl("reboot", 0);
+      }
+    });
+    $("mqttExternalInput").addEventListener("input", () => {
+      $("mqttExternalInput").dataset.touched = "1";
+    });
+    $("btnMqttExternal").addEventListener("click", async () => {
+      const addr = $("mqttExternalInput").value.trim();
+      sendCommand({ cmd: "set_mqtt_external", addr });
+    });
   }
 
   document.addEventListener("DOMContentLoaded", async () => {

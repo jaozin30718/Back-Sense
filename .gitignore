@@ -43,3 +43,14 @@ venv/
 # Logs e arquivos temporários do sistema
 *.log
 
+# Android / Gradle
+app/.gradle/
+app/**/build/
+app/local.properties
+*.keystore
+*.jks
+
+# Memória local de contexto de agente
+MEMORY.md
+
+

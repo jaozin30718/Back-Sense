@@ -1191,3 +1191,51 @@ input[type="range"] {
   .modal-card { border: none; max-height: none; color: #000; background: #fff; }
 }
 
+/* ==================== CONTROLE REMOTO ESP32 & P2P ==================== */
+.remote-status-line {
+  margin: 8px 0;
+  padding-top: 6px;
+}
+
+.remote-btn-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.remote-gain-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 5px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.remote-gain-val {
+  min-width: 48px;
+  text-align: center;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--cyan);
+}
+
+.mqtt-box {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.mqtt-last-line {
+  border-top: none;
+  padding-top: 2px;
+  margin-bottom: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+

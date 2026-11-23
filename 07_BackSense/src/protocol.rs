@@ -25,8 +25,35 @@ pub const DET5_MAGIC: [u8; 4] = *b"DET5";
 pub const DET5_HEADER_SIZE: usize = 15;
 pub const FEC4_MAGIC: [u8; 4] = *b"FEC4";
 pub const FEC4_HEADER_SIZE: usize = 17;
+pub const BSST_MAGIC: [u8; 4] = *b"BSST";
+pub const BSST_PACKET_SIZE: usize = 12;
+pub const BSCM_MAGIC: [u8; 4] = *b"BSCM";
+pub const BSCM_PACKET_SIZE: usize = 12;
 /// Formato legado AuraSpartial `<BIQQHH`: node(1) + frame(4) + ts0(8) + ts1(8) + n(2) + sr(2) = 25 bytes
 pub const LEGACY_HEADER_SIZE: usize = 25;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RemoteOpcode {
+    Pause = 1,
+    BlinkLed = 2,
+    SetGainDb = 3,
+    SetCodec = 4,
+    ReelectId = 5,
+    Reboot = 6,
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeStatusPacket {
+    pub node_id: String,
+    pub paused: bool,
+    pub codec_adpcm: bool,
+    pub gain_db: i8,
+    pub rssi_dbm: i8,
+    pub peers_count: u8,
+    pub led_blinking: bool,
+    pub source: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct FecPacket {
@@ -48,6 +75,7 @@ pub enum InboundFrame {
         raw_payload: Vec<u8>,
     },
     Fec(FecPacket),
+    Status(NodeStatusPacket),
 }
 
 #[derive(Debug, Clone)]
@@ -348,13 +376,67 @@ pub fn parse_fec4(
     })
 }
 
-/// Detecção automática de datagrama UDP (`FEC4`, `DET5`, `DET4`, `DET3` ou legado `AuraSpartial` 25 bytes).
+/// Decodifica datagrama de status/heartbeat `BSST` (12 bytes) enviado pelo ESP32-S3.
+pub fn parse_bsst(
+    buf: &[u8],
+    source: &str,
+    default_node_id: &str,
+) -> Result<NodeStatusPacket, ParseError> {
+    if buf.len() < BSST_PACKET_SIZE {
+        return Err(ParseError::TooShort);
+    }
+    if buf[0..4] != BSST_MAGIC {
+        return Err(ParseError::UnknownProtocol);
+    }
+    let node_id = resolve_ascii_node(buf[4], default_node_id);
+    Ok(NodeStatusPacket {
+        node_id,
+        paused: buf[5] != 0,
+        codec_adpcm: buf[6] != 0,
+        gain_db: buf[7] as i8,
+        rssi_dbm: buf[8] as i8,
+        peers_count: buf[9],
+        led_blinking: buf[10] != 0,
+        source: source.to_string(),
+    })
+}
+
+/// Serializa datagrama de comando remoto/P2P `BSCM` (12 bytes).
+pub fn build_bscm_bytes(
+    target_node: &str,
+    opcode: RemoteOpcode,
+    param: i8,
+    propagate_p2p: bool,
+    cmd_seq: u32,
+) -> [u8; BSCM_PACKET_SIZE] {
+    let target_byte = if target_node.trim().is_empty()
+        || target_node.trim() == "*"
+        || target_node.eq_ignore_ascii_case("ALL")
+        || target_node.eq_ignore_ascii_case("GLOBAL")
+    {
+        b'*'
+    } else {
+        node_id_to_ascii_byte(target_node)
+    };
+    let mut out = [0u8; BSCM_PACKET_SIZE];
+    out[0..4].copy_from_slice(&BSCM_MAGIC);
+    out[4] = target_byte;
+    out[5] = opcode as u8;
+    out[6] = param as u8;
+    out[7] = if propagate_p2p { 0x01 } else { 0x00 };
+    out[8..12].copy_from_slice(&cmd_seq.to_le_bytes());
+    out
+}
+
+/// Detecção automática de datagrama UDP (`BSST`, `FEC4`, `DET5`, `DET4`, `DET3` ou legado `AuraSpartial`).
 pub fn parse_udp_frame(
     buf: &[u8],
     source: &str,
     default_node_id: &str,
 ) -> Result<InboundFrame, ParseError> {
-    if buf.len() >= 4 && buf[0..4] == FEC4_MAGIC {
+    if buf.len() >= 4 && buf[0..4] == BSST_MAGIC {
+        Ok(InboundFrame::Status(parse_bsst(buf, source, default_node_id)?))
+    } else if buf.len() >= 4 && buf[0..4] == FEC4_MAGIC {
         Ok(InboundFrame::Fec(parse_fec4(buf, source, default_node_id)?))
     } else if buf.len() >= 4 && buf[0..4] == DET5_MAGIC {
         let (pkt, raw_payload) = parse_det5_with_raw(buf, source, default_node_id)?;
@@ -1164,6 +1246,7 @@ impl SequenceTracker {
                 }
                 out
             }
+            InboundFrame::Status(_) => out,
         }
     }
 
@@ -2123,6 +2206,46 @@ mod tests {
         assert_eq!(out[1].m2, expected_p5.m2);
         assert_eq!(out[1].m3, expected_p5.m3);
         assert_eq!(tracker.stats(t0 + Duration::from_millis(33)).fec_recovered, 1);
+    }
+
+    #[test]
+    fn test_bsst_and_bscm_remote_protocol_roundtrip() {
+        let mut bsst_raw = [0u8; BSST_PACKET_SIZE];
+        bsst_raw[0..4].copy_from_slice(&BSST_MAGIC);
+        bsst_raw[4] = b'B';
+        bsst_raw[5] = 1; // paused
+        bsst_raw[6] = 1; // DET5 ADPCM
+        bsst_raw[7] = (-3_i8) as u8;
+        bsst_raw[8] = (-58_i8) as u8;
+        bsst_raw[9] = 2; // 2 peers P2P
+        bsst_raw[10] = 1; // led blinking
+
+        match parse_udp_frame(&bsst_raw, "192.168.0.51", "Nó A").unwrap() {
+            InboundFrame::Status(st) => {
+                assert_eq!(st.node_id, "Nó B");
+                assert!(st.paused);
+                assert!(st.codec_adpcm);
+                assert_eq!(st.gain_db, -3);
+                assert_eq!(st.rssi_dbm, -58);
+                assert_eq!(st.peers_count, 2);
+                assert!(st.led_blinking);
+            }
+            _ => panic!("Esperava frame BSST"),
+        }
+
+        let bscm = build_bscm_bytes("ALL", RemoteOpcode::BlinkLed, 40, true, 99);
+        assert_eq!(&bscm[0..4], &BSCM_MAGIC);
+        assert_eq!(bscm[4], b'*');
+        assert_eq!(bscm[5], RemoteOpcode::BlinkLed as u8);
+        assert_eq!(bscm[6], 40);
+        assert_eq!(bscm[7], 0x01);
+        assert_eq!(u32::from_le_bytes([bscm[8], bscm[9], bscm[10], bscm[11]]), 99);
+
+        let bscm_b = build_bscm_bytes("Nó C", RemoteOpcode::SetGainDb, 12, false, 7);
+        assert_eq!(bscm_b[4], b'C');
+        assert_eq!(bscm_b[5], RemoteOpcode::SetGainDb as u8);
+        assert_eq!(bscm_b[6] as i8, 12);
+        assert_eq!(bscm_b[7], 0x00);
     }
 }
 

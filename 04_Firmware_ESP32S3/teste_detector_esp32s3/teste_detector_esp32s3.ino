@@ -23,7 +23,9 @@
  */
 
 #include <Arduino.h>
+#include <ctype.h>
 #include <math.h>
+#include <stdlib.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include "freertos/FreeRTOS.h"
@@ -33,6 +35,7 @@
 #include "driver/gpio.h"
 #include "rom/gpio.h"
 #include "soc/gpio_sig_map.h"
+#include "mqtt_client.h"
 
 // ================= CONFIGURAÇÃO DE REDE WI-FI (OPCIONAL) =================
 
@@ -40,8 +43,10 @@ const char* WIFI_SSID = "Cavalo_De_Troia";       // Nome do seu Wi-Fi
 const char* WIFI_PASS = "Cavalo1020301@";      // Senha do seu Wi-Fi
 const char* SERVER_IP = "192.168.0.234";       // IP deste PC na rede local
 const uint16_t SERVER_PORT = 5005;             // Porta UDP do servidor BackSense
+const uint16_t MQTT_BROKER_PORT = 1883;        // Porta TCP do Broker MQTT 3.1.1 (embutido no BackSense)
 const uint16_t LOCAL_AUDIO_UDP_PORT = 5009;    // Porta local para receber pedidos NACK (BSNK)
 const uint16_t ID_DISCOVERY_PORT = 5008;       // Porta UDP P2P entre os ESP32s para eleição de ID (A, B, C...)
+#define ENABLE_MQTT_CLIENT     1               // 1 = Cliente MQTT nativo (status, controle remoto e P2P)
 // Resiliência de rede sobre UDP (sem quebra do TxBurstCanceller nem RTT bloqueante)
 #define USE_ADPCM_DET5         1               // 1 = DET5 IMA-ADPCM 4:1 (384 B/pkt, ~515 kbps c/ FEC); 0 = DET4 PCM 16-bit (1455 B/pkt)
 #define ENABLE_FEC_XOR         1               // Envia pacote de paridade FEC4 a cada 4 blocos (+25% banda)
@@ -57,10 +62,14 @@ const wifi_power_t WIFI_TX_POWER = WIFI_POWER_11dBm;
 volatile bool MODO_BINARIO_USB = false;
 
 // ================= PINOS DA PLACA DETECTOR.KICAD_PCB =====================
-#define PIN_I2S_BCLK   4   // GPIO4 -> R1 -> /BCLK
-#define PIN_I2S_WS     5   // GPIO5 -> R2 -> /WS
-#define PIN_I2S_DATA_A 6   // GPIO6 -> /DATA_A (M1 Esquerdo + M2 Direito)
-#define PIN_I2S_DATA_B 7   // GPIO7 -> /DATA_B (M3 Esquerdo)
+#define PIN_I2S_BCLK    4   // GPIO4 -> R1 -> /BCLK
+#define PIN_I2S_WS      5   // GPIO5 -> R2 -> /WS
+#define PIN_I2S_DATA_A  6   // GPIO6 -> /DATA_A (M1 Esquerdo + M2 Direito)
+#define PIN_I2S_DATA_B  7   // GPIO7 -> /DATA_B (M3 Esquerdo)
+#define PIN_BOOT_BUTTON 0   // Botão físico BOOT (ativo em LOW) p/ disparo P2P
+#ifndef RGB_BUILTIN
+#define RGB_BUILTIN     48  // LED RGB endereçável onboard (ESP32-S3-DevKitC-1)
+#endif
 
 // ================= PARÂMETROS DE ÁUDIO I2S (NÍVEL 5: ALTA DEFINIÇÃO) ======
 #define SAMPLE_RATE     32000
@@ -103,7 +112,22 @@ static bool peer_udp_iniciado = false;
 static bool audio_udp_iniciado = false;
 static uint64_t my_mac_id = 0;
 uint32_t seq_num = 0;
-static float audio_gain_scale = 0.0f;
+static volatile int8_t runtime_gain_db = (int8_t)AUDIO_GAIN_DB;
+static volatile float audio_gain_scale = 0.0f;
+static volatile bool runtime_use_adpcm = (USE_ADPCM_DET5 != 0);
+static volatile bool runtime_streaming_paused = false;
+static volatile uint32_t led_blink_until_ms = 0;
+static volatile bool force_status_tx = false;
+static volatile bool pending_reboot = false;
+static uint32_t pending_reboot_at_ms = 0;
+static esp_mqtt_client_handle_t mqtt_client = nullptr;
+static volatile bool mqtt_conectado = false;
+static char mqtt_subscribed_node_id = 0;
+static QueueHandle_t mqtt_cmd_queue = nullptr;
+static char mqtt_uri_buf[64] = {0};
+static char mqtt_client_id_buf[40] = {0};
+static char mqtt_lwt_topic_buf[48] = {0};
+static char mqtt_lwt_msg_buf[72] = {0};
 static i2s_chan_handle_t rx_chan_0 = nullptr; // I2S0 Master RX (M1 + M2)
 static i2s_chan_handle_t rx_chan_1 = nullptr; // I2S1 Slave RX (M3)
 
@@ -111,15 +135,18 @@ static i2s_chan_handle_t rx_chan_1 = nullptr; // I2S1 Slave RX (M3)
 static int32_t buf_a[BLOCK_SAMPLES * 2]; // I2S0: M1 (Left) e M2 (Right)
 static int32_t buf_b[BLOCK_SAMPLES * 2]; // I2S1: M3 (Left)
 
-#if USE_ADPCM_DET5
 static_assert((BLOCK_SAMPLES % 2) == 0, "BLOCK_SAMPLES deve ser par para IMA-ADPCM DET5");
 #define DET5_ADPCM_BYTES  (BLOCK_SAMPLES / 2)
-#define FEC_INNER_PROTO   1
-#define FEC_PAYLOAD_BYTES (9 + 3 * DET5_ADPCM_BYTES)
-#else
-#define FEC_INNER_PROTO   0
-#define FEC_PAYLOAD_BYTES (BLOCK_SAMPLES * 6)
-#endif
+#define DET5_PAYLOAD_BYTES (9 + 3 * DET5_ADPCM_BYTES)
+#define DET4_PAYLOAD_BYTES (BLOCK_SAMPLES * 6)
+#define AUDIO_HDR_BYTES    15
+
+#define REMOTE_OP_PAUSE      1
+#define REMOTE_OP_BLINK_LED  2
+#define REMOTE_OP_SET_GAIN   3
+#define REMOTE_OP_SET_CODEC  4
+#define REMOTE_OP_REELECT_ID 5
+#define REMOTE_OP_REBOOT     6
 
 // Pacote estruturado para envio UDP / Serial Binário (DET5 ADPCM 4:1 ou DET4 PCM 16-bit)
 #pragma pack(push, 1)
@@ -134,12 +161,13 @@ struct AudioPacket {
     uint32_t seq;                           // Número de sequência do pacote
     uint32_t sample_rate;                   // Taxa de amostragem (32000 Hz)
     uint16_t num_samples;                   // Número de amostras por canal
-#if USE_ADPCM_DET5
-    AdpcmChannelState state[3];             // Estados iniciais [M1, M2, M3] p/ pacote 100% autocontido
-    uint8_t  adpcm[3][DET5_ADPCM_BYTES];    // 4 bits/amostra por canal
-#else
-    int16_t  pcm[BLOCK_SAMPLES][3];         // Amostras 16-bit: [i][0]=M1, [i][1]=M2, [i][2]=M3
-#endif
+    union {
+        struct {
+            AdpcmChannelState state[3];             // Estados iniciais [M1, M2, M3] p/ pacote 100% autocontido
+            uint8_t adpcm[3][DET5_ADPCM_BYTES];     // 4 bits/amostra por canal
+        } det5;
+        int16_t pcm[BLOCK_SAMPLES][3];              // Amostras 16-bit: [i][0]=M1, [i][1]=M2, [i][2]=M3
+    } body;
 };
 
 struct FecPacket {
@@ -150,7 +178,7 @@ struct FecPacket {
     uint32_t base_seq;                      // Primeiro seq do grupo (múltiplo de group_len)
     uint32_t sample_rate;                   // 32000 Hz
     uint16_t num_samples;                   // 240 amostras
-    uint8_t  xor_payload[FEC_PAYLOAD_BYTES]; // XOR byte a byte dos 4 payloads do grupo
+    uint8_t  xor_payload[DET4_PAYLOAD_BYTES]; // XOR byte a byte (DET5 usa 369 B; DET4 usa 1440 B)
 };
 
 struct BsnkNackPacket {
@@ -165,7 +193,44 @@ struct PeerIdPacket {
     uint64_t mac;                           // MAC único do chip (ESP.getEfuseMac())
     uint8_t  claimed_id;                    // 'A'..'Z' ou 0 durante descoberta inicial
 };
+
+struct BscmCmdPacket {
+    uint8_t  magic[4];                      // Cabeçalho "BSCM"
+    uint8_t  target_id;                     // 'A'..'Z' ou '*' para todos os nós
+    uint8_t  opcode;                        // REMOTE_OP_*
+    int8_t   param;                         // Parâmetro assinado (dB, bool, tempo/100ms)
+    uint8_t  flags;                         // bit 0x01: propagar via P2P UDP :5008
+    uint32_t cmd_seq;                       // Sequência p/ deduplicação P2P/Servidor
+};
+
+struct BsstStatusPacket {
+    uint8_t  magic[4];                      // Cabeçalho "BSST"
+    uint8_t  node_id;                       // ID do nó ('A'..'Z')
+    uint8_t  paused;                        // 1 se streaming de áudio pausado
+    uint8_t  codec_adpcm;                   // 1 se DET5 ADPCM, 0 se DET4 PCM
+    int8_t   gain_db;                       // Ganho atual em dB (-6..+18)
+    int8_t   rssi_dbm;                      // RSSI Wi-Fi em dBm
+    uint8_t  peers_count;                   // Quantidade de pares P2P ativos
+    uint8_t  led_blinking;                  // 1 se LED de identificação está piscando
+    uint8_t  reserved;                      // 0
+};
 #pragma pack(pop)
+
+static_assert(sizeof(AudioPacket) == (AUDIO_HDR_BYTES + DET4_PAYLOAD_BYTES), "Tamanho de AudioPacket invalido");
+static_assert(sizeof(BscmCmdPacket) == 12, "BscmCmdPacket deve ter 12 bytes");
+static_assert(sizeof(BsstStatusPacket) == 12, "BsstStatusPacket deve ter 12 bytes");
+
+static inline size_t audio_packet_payload_bytes(const AudioPacket &pkt) {
+    return (pkt.magic[3] == '5') ? DET5_PAYLOAD_BYTES : DET4_PAYLOAD_BYTES;
+}
+
+static inline size_t audio_packet_wire_bytes(const AudioPacket &pkt) {
+    return AUDIO_HDR_BYTES + audio_packet_payload_bytes(pkt);
+}
+
+static inline size_t fec_packet_wire_bytes(const FecPacket &pkt) {
+    return 17 + ((pkt.inner_proto == 1) ? DET5_PAYLOAD_BYTES : DET4_PAYLOAD_BYTES);
+}
 
 static AudioPacket* retx_ring = nullptr;
 static bool retx_valid[RETX_RING_LEN] = {false};
@@ -409,6 +474,13 @@ static void ressincronizar_i2s() {
     i2s_channel_enable(rx_chan_0);
 }
 
+static inline void atualizar_escala_ganho_db(int8_t db) {
+    if (db < -6) db = -6;
+    if (db > 18) db = 18;
+    runtime_gain_db = db;
+    audio_gain_scale = powf(10.0f, (float)db / 20.0f) / 8388608.0f;
+}
+
 void configurar_i2s_3_microfones() {
     // 1. Aloca I2S1 Slave RX e I2S0 Master RX ainda parados (estado REGISTERED -> READY)
     i2s_chan_config_t chan_cfg_slave = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_SLAVE);
@@ -452,7 +524,7 @@ void configurar_i2s_3_microfones() {
     esp_rom_gpio_connect_in_signal(PIN_I2S_WS, I2S1I_WS_IN_IDX, false);
 
     // 4. Configura filtros idênticos nos 3 canais e liga Slave antes do Master
-    audio_gain_scale = powf(10.0f, AUDIO_GAIN_DB / 20.0f) / 8388608.0f;
+    atualizar_escala_ganho_db((int8_t)AUDIO_GAIN_DB);
     for (int c = 0; c < 3; c++) {
         for (int st = 0; st < BIQUAD_STAGES; st++) {
             hpf_mics[st][c].configButterworth(true, HPF_CUTOFF_HZ, SAMPLE_RATE, BUTTERWORTH_4_QS[st]);
@@ -476,7 +548,6 @@ void configurar_i2s_3_microfones() {
     }
 }
 
-#if USE_ADPCM_DET5
 static const int8_t IMA_INDEX_TABLE[16] = {
     -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8
 };
@@ -525,7 +596,6 @@ static inline uint8_t ima_encode_sample(int16_t s, int32_t &predictor, int32_t &
 static int16_t adpcm_blk_pcm[3][BLOCK_SAMPLES];
 static int32_t adpcm_pred[3] = {0, 0, 0};
 static int32_t adpcm_idx[3]  = {0, 0, 0};
-#endif
 
 // Task de captura I2S e DSP em tempo real (Core 1, alta prioridade): nunca bloqueia em rede
 void task_audio_i2s(void *param) {
@@ -533,12 +603,13 @@ void task_audio_i2s(void *param) {
     item.pkt.magic[0] = 'D';
     item.pkt.magic[1] = 'E';
     item.pkt.magic[2] = 'T';
-    item.pkt.magic[3] = USE_ADPCM_DET5 ? '5' : '4';
+    item.pkt.magic[3] = runtime_use_adpcm ? '5' : '4';
     item.pkt.node_id = 'A';
     item.pkt.sample_rate = SAMPLE_RATE;
     item.pkt.num_samples = BLOCK_SAMPLES;
 
     uint8_t falhas_slave = 0;
+    bool prev_adpcm = runtime_use_adpcm;
 
     while (true) {
         size_t bytes_a = 0, bytes_b = 0;
@@ -568,14 +639,25 @@ void task_audio_i2s(void *param) {
 
         tx_canceller.processBlock(bloco_dsp);
 
+        bool usar_adpcm = runtime_use_adpcm;
+        if (usar_adpcm != prev_adpcm) {
+            if (usar_adpcm) {
+                for (int c = 0; c < 3; c++) {
+                    adpcm_pred[c] = 0;
+                    adpcm_idx[c] = 0;
+                }
+            }
+            prev_adpcm = usar_adpcm;
+        }
+        item.pkt.magic[3] = usar_adpcm ? '5' : '4';
+
         for (int i = 0; i < BLOCK_SAMPLES; i++) {
             for (int c = 0; c < 3; c++) {
                 int16_t s = processar_estagio_saida(bloco_dsp[c][i], c);
-#if USE_ADPCM_DET5
                 adpcm_blk_pcm[c][i] = s;
-#else
-                item.pkt.pcm[i][c] = s;
-#endif
+                if (!usar_adpcm) {
+                    item.pkt.body.pcm[i][c] = s;
+                }
                 sum_sq[c] += (double)s * s;
                 int32_t amp = abs((int32_t)s);
                 if (amp > 32767) amp = 32767;
@@ -583,17 +665,22 @@ void task_audio_i2s(void *param) {
             }
         }
 
-#if USE_ADPCM_DET5
-        for (int c = 0; c < 3; c++) {
-            item.pkt.state[c].pred = (int16_t)adpcm_pred[c];
-            item.pkt.state[c].idx  = (uint8_t)adpcm_idx[c];
-            for (int i = 0; i < BLOCK_SAMPLES; i += 2) {
-                uint8_t n0 = ima_encode_sample(adpcm_blk_pcm[c][i],     adpcm_pred[c], adpcm_idx[c]);
-                uint8_t n1 = ima_encode_sample(adpcm_blk_pcm[c][i + 1], adpcm_pred[c], adpcm_idx[c]);
-                item.pkt.adpcm[c][i >> 1] = (n0 & 0x0f) | ((n1 & 0x0f) << 4);
+        // Quando streaming estiver pausado remotamente, mantemos DMA/filtros sincronizados sem emitir pacotes
+        if (runtime_streaming_paused) {
+            continue;
+        }
+
+        if (usar_adpcm) {
+            for (int c = 0; c < 3; c++) {
+                item.pkt.body.det5.state[c].pred = (int16_t)adpcm_pred[c];
+                item.pkt.body.det5.state[c].idx  = (uint8_t)adpcm_idx[c];
+                for (int i = 0; i < BLOCK_SAMPLES; i += 2) {
+                    uint8_t n0 = ima_encode_sample(adpcm_blk_pcm[c][i],     adpcm_pred[c], adpcm_idx[c]);
+                    uint8_t n1 = ima_encode_sample(adpcm_blk_pcm[c][i + 1], adpcm_pred[c], adpcm_idx[c]);
+                    item.pkt.body.det5.adpcm[c][i >> 1] = (n0 & 0x0f) | ((n1 & 0x0f) << 4);
+                }
             }
         }
-#endif
 
         for (int c = 0; c < 3; c++) {
             item.rms[c] = sqrtf((float)(sum_sq[c] / BLOCK_SAMPLES));
@@ -606,6 +693,440 @@ void task_audio_i2s(void *param) {
             AudioQueueItem descarte;
             xQueueReceive(audio_queue, &descarte, 0);
             xQueueSend(audio_queue, &item, 0);
+        }
+    }
+}
+
+static uint8_t contar_pares_ativos_p2p() {
+    uint8_t n = 0;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (peer_table[i].active) n++;
+    }
+    return n;
+}
+
+static inline void set_led_rgb_status(uint8_t r, uint8_t g, uint8_t b) {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+    rgbLedWrite(RGB_BUILTIN, r, g, b);
+#else
+    neopixelWrite(RGB_BUILTIN, r, g, b);
+#endif
+}
+
+static void atualizar_led_rgb_status() {
+    static uint32_t ultimo_led_ms = 0;
+    static uint32_t ultima_cor_hash = 0UL;
+    uint32_t agora = millis();
+    if ((agora - ultimo_led_ms) < 80UL) return;
+    ultimo_led_ms = agora;
+
+    uint8_t r = 0, g = 0, b = 0;
+    if ((int32_t)(led_blink_until_ms - agora) > 0 && ((agora / 120UL) & 1UL) == 0UL) {
+        r = 0; g = 140; b = 255;
+    }
+
+    uint32_t cor_hash = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    if (cor_hash != ultima_cor_hash) {
+        ultima_cor_hash = cor_hash;
+        set_led_rgb_status(r, g, b);
+    }
+}
+
+static void enviar_status_bsst(uint8_t cur_node_id) {
+    if (!wifi_conectado || !audio_udp_iniciado) return;
+    BsstStatusPacket st;
+    st.magic[0] = 'B';
+    st.magic[1] = 'S';
+    st.magic[2] = 'S';
+    st.magic[3] = 'T';
+    st.node_id = cur_node_id;
+    st.paused = runtime_streaming_paused ? 1 : 0;
+    st.codec_adpcm = runtime_use_adpcm ? 1 : 0;
+    st.gain_db = runtime_gain_db;
+    int rssi = WiFi.RSSI();
+    if (rssi < -127) rssi = -127;
+    if (rssi > 0) rssi = 0;
+    st.rssi_dbm = (int8_t)rssi;
+    st.peers_count = contar_pares_ativos_p2p();
+    st.led_blinking = ((int32_t)(led_blink_until_ms - millis()) > 0) ? 1 : 0;
+    st.reserved = 0;
+
+    udp.beginPacket(SERVER_IP, SERVER_PORT);
+    udp.write((const uint8_t*)&st, sizeof(st));
+    udp.endPacket();
+}
+
+static void enviar_comando_bscm_p2p(uint8_t target_id, uint8_t opcode, int8_t param, uint8_t flags, uint32_t cmd_seq) {
+    if (!wifi_conectado || !peer_udp_iniciado) return;
+    BscmCmdPacket pkt;
+    pkt.magic[0] = 'B';
+    pkt.magic[1] = 'S';
+    pkt.magic[2] = 'C';
+    pkt.magic[3] = 'M';
+    pkt.target_id = target_id;
+    pkt.opcode = opcode;
+    pkt.param = param;
+    pkt.flags = flags;
+    pkt.cmd_seq = cmd_seq;
+
+    IPAddress bcast((uint32_t)WiFi.localIP() | ~(uint32_t)WiFi.subnetMask());
+    peer_udp.beginPacket(bcast, ID_DISCOVERY_PORT);
+    peer_udp.write((const uint8_t*)&pkt, sizeof(pkt));
+    peer_udp.endPacket();
+}
+
+#define CMD_DEDUP_CAP 16
+static uint32_t cmd_dedup_seqs[CMD_DEDUP_CAP] = {0};
+static uint8_t cmd_dedup_idx = 0;
+
+static bool cmd_seq_ja_visto(uint32_t seq) {
+    if (seq == 0) return false;
+    for (int i = 0; i < CMD_DEDUP_CAP; i++) {
+        if (cmd_dedup_seqs[i] == seq) return true;
+    }
+    cmd_dedup_seqs[cmd_dedup_idx] = seq;
+    cmd_dedup_idx = (cmd_dedup_idx + 1) % CMD_DEDUP_CAP;
+    return false;
+}
+
+static void enviar_anuncio_p2p();
+
+static void aplicar_comando_bscm(const BscmCmdPacket &cmd, uint8_t cur_node_id, bool origem_p2p) {
+    if (cmd.magic[0] != 'B' || cmd.magic[1] != 'S' || cmd.magic[2] != 'C' || cmd.magic[3] != 'M') {
+        return;
+    }
+    if (cmd_seq_ja_visto(cmd.cmd_seq)) {
+        return;
+    }
+
+    if ((cmd.flags & 0x01) != 0) {
+        enviar_comando_bscm_p2p(cmd.target_id, cmd.opcode, cmd.param, 0x00, cmd.cmd_seq);
+    }
+
+    bool para_mim = (cmd.target_id == '*' || cmd.target_id == 0 || cmd.target_id == cur_node_id);
+    if (!para_mim) {
+        return;
+    }
+
+    switch (cmd.opcode) {
+        case REMOTE_OP_PAUSE:
+            runtime_streaming_paused = (cmd.param != 0);
+            Serial.printf("[CTRL-%s] Streaming %s\n", origem_p2p ? "P2P" : "SRV",
+                          runtime_streaming_paused ? "PAUSADO" : "RETOMADO");
+            break;
+        case REMOTE_OP_BLINK_LED: {
+            uint32_t dur_ms = (cmd.param > 0) ? ((uint32_t)cmd.param * 100UL) : 3000UL;
+            if (dur_ms > 15000UL) dur_ms = 15000UL;
+            led_blink_until_ms = millis() + dur_ms;
+            Serial.printf("[CTRL-%s] Piscando LED por %lu ms\n", origem_p2p ? "P2P" : "SRV",
+                          (unsigned long)dur_ms);
+            break;
+        }
+        case REMOTE_OP_SET_GAIN:
+            atualizar_escala_ganho_db(cmd.param);
+            Serial.printf("[CTRL-%s] Ganho ajustado para %d dB\n", origem_p2p ? "P2P" : "SRV",
+                          (int)runtime_gain_db);
+            break;
+        case REMOTE_OP_SET_CODEC:
+            runtime_use_adpcm = (cmd.param != 0);
+            Serial.printf("[CTRL-%s] Codec alterado para %s\n", origem_p2p ? "P2P" : "SRV",
+                          runtime_use_adpcm ? "DET5 (IMA-ADPCM)" : "DET4 (PCM 16-bit)");
+            break;
+        case REMOTE_OP_REELECT_ID:
+            my_node_id = 0;
+            enviar_anuncio_p2p();
+            Serial.printf("[CTRL-%s] Reeleicao P2P iniciada\n", origem_p2p ? "P2P" : "SRV");
+            break;
+        case REMOTE_OP_REBOOT:
+            pending_reboot = true;
+            pending_reboot_at_ms = millis() + 250UL;
+            Serial.printf("[CTRL-%s] Reboot agendado...\n", origem_p2p ? "P2P" : "SRV");
+            break;
+        default:
+            return;
+    }
+    force_status_tx = true;
+}
+
+static bool extrair_campo_json_str(const char *json, const char *chave, char *dst, size_t dst_cap) {
+    char padrao[32];
+    snprintf(padrao, sizeof(padrao), "\"%s\"", chave);
+    const char *p = strstr(json, padrao);
+    if (!p) return false;
+    p += strlen(padrao);
+    while (*p && (*p == ' ' || *p == '\t' || *p == ':')) p++;
+    if (*p != '"') return false;
+    p++;
+    size_t idx = 0;
+    while (*p && *p != '"' && idx + 1 < dst_cap) {
+        dst[idx++] = (char)tolower((unsigned char)*p);
+        p++;
+    }
+    dst[idx] = '\0';
+    return idx > 0;
+}
+
+static bool extrair_campo_json_long(const char *json, const char *chave, long *out_val) {
+    char padrao[32];
+    snprintf(padrao, sizeof(padrao), "\"%s\"", chave);
+    const char *p = strstr(json, padrao);
+    if (!p) return false;
+    p += strlen(padrao);
+    while (*p && (*p == ' ' || *p == '\t' || *p == ':')) p++;
+    if (!*p || (!isdigit((unsigned char)*p) && *p != '-' && *p != '+')) return false;
+    *out_val = strtol(p, nullptr, 10);
+    return true;
+}
+
+static bool parse_mqtt_payload_to_bscm(const char *topic, const char *data, BscmCmdPacket &out_cmd) {
+    char act[32] = {0};
+    long val = 0;
+    unsigned long cmd_seq = 0;
+
+    const char *trim = data;
+    while (*trim && (*trim == ' ' || *trim == '\t' || *trim == '\r' || *trim == '\n')) trim++;
+    if (*trim == '{') {
+        if (!extrair_campo_json_str(trim, "action", act, sizeof(act))) return false;
+        extrair_campo_json_long(trim, "value", &val);
+        long seq_tmp = 0;
+        if (extrair_campo_json_long(trim, "cmd_seq", &seq_tmp) && seq_tmp > 0) {
+            cmd_seq = (unsigned long)seq_tmp;
+        }
+    } else {
+        size_t i = 0;
+        while (trim[i] && trim[i] != ' ' && trim[i] != '\r' && trim[i] != '\n' && i + 1 < sizeof(act)) {
+            act[i] = (char)tolower((unsigned char)trim[i]);
+            i++;
+        }
+        act[i] = '\0';
+    }
+
+    uint8_t opcode = 0;
+    int8_t param = 0;
+    if (strcmp(act, "pause") == 0) {
+        opcode = REMOTE_OP_PAUSE; param = 1;
+    } else if (strcmp(act, "resume") == 0) {
+        opcode = REMOTE_OP_PAUSE; param = 0;
+    } else if (strcmp(act, "p2p_sync_pause") == 0) {
+        opcode = REMOTE_OP_PAUSE; param = (val != 0) ? 1 : 0;
+    } else if (strcmp(act, "blink") == 0 || strcmp(act, "p2p_sync_blink") == 0) {
+        opcode = REMOTE_OP_BLINK_LED;
+        long d = (val <= 0) ? 30 : val;
+        if (d > 120) d = 120;
+        param = (int8_t)d;
+    } else if (strcmp(act, "set_gain") == 0) {
+        opcode = REMOTE_OP_SET_GAIN;
+        if (val < -6) val = -6;
+        if (val > 18) val = 18;
+        param = (int8_t)val;
+    } else if (strcmp(act, "set_codec") == 0) {
+        opcode = REMOTE_OP_SET_CODEC; param = (val != 0) ? 1 : 0;
+    } else if (strcmp(act, "det5") == 0) {
+        opcode = REMOTE_OP_SET_CODEC; param = 1;
+    } else if (strcmp(act, "det4") == 0) {
+        opcode = REMOTE_OP_SET_CODEC; param = 0;
+    } else if (strcmp(act, "reelect") == 0) {
+        opcode = REMOTE_OP_REELECT_ID; param = 0;
+    } else if (strcmp(act, "reboot") == 0) {
+        opcode = REMOTE_OP_REBOOT; param = 0;
+    } else {
+        return false;
+    }
+
+    uint8_t target = '*';
+    if (topic && strncmp(topic, "backsense/nodes/", 16) == 0) {
+        char sub = topic[16];
+        if (isalpha((unsigned char)sub) && topic[17] == '/') {
+            target = (uint8_t)toupper((unsigned char)sub);
+        }
+    }
+
+    out_cmd.magic[0] = 'B';
+    out_cmd.magic[1] = 'S';
+    out_cmd.magic[2] = 'C';
+    out_cmd.magic[3] = 'M';
+    out_cmd.target_id = target;
+    out_cmd.opcode = opcode;
+    out_cmd.param = param;
+    out_cmd.flags = 0;
+    out_cmd.cmd_seq = (uint32_t)cmd_seq;
+    return true;
+}
+
+static void mqtt_assinar_e_publicar_id(char nid) {
+#if ENABLE_MQTT_CLIENT
+    if (!mqtt_conectado || mqtt_client == nullptr) return;
+    if (nid < 'A' || nid > 'Z') nid = 'A';
+    if (mqtt_subscribed_node_id != 0 && mqtt_subscribed_node_id != nid) {
+        char old_topic[48];
+        snprintf(old_topic, sizeof(old_topic), "backsense/nodes/%c/cmd", tolower((unsigned char)mqtt_subscribed_node_id));
+        esp_mqtt_client_unsubscribe(mqtt_client, old_topic);
+    }
+    mqtt_subscribed_node_id = nid;
+
+    char topic_cmd[48];
+    snprintf(topic_cmd, sizeof(topic_cmd), "backsense/nodes/%c/cmd", tolower((unsigned char)nid));
+    esp_mqtt_client_subscribe_single(mqtt_client, topic_cmd, 1);
+    esp_mqtt_client_subscribe_single(mqtt_client, "backsense/nodes/all/cmd", 1);
+    esp_mqtt_client_subscribe_single(mqtt_client, "backsense/p2p/cmd", 1);
+#else
+    (void)nid;
+#endif
+}
+
+static void mqtt_publicar_status(uint8_t cur_node_id) {
+#if ENABLE_MQTT_CLIENT
+    if (!mqtt_conectado || mqtt_client == nullptr) return;
+    char cid = (cur_node_id >= 'A' && cur_node_id <= 'Z') ? (char)cur_node_id : 'A';
+    char topic[48];
+    char payload[180];
+    snprintf(topic, sizeof(topic), "backsense/nodes/%c/status", tolower((unsigned char)cid));
+    int rssi = WiFi.RSSI();
+    if (rssi < -127) rssi = -127;
+    if (rssi > 0) rssi = 0;
+    snprintf(
+        payload,
+        sizeof(payload),
+        "{\"node_id\":\"Nó %c\",\"online\":true,\"paused\":%s,\"codec\":\"%s\",\"gain_db\":%d,\"rssi\":%d,\"peers\":%u,\"led\":%s}",
+        cid,
+        runtime_streaming_paused ? "true" : "false",
+        runtime_use_adpcm ? "DET5" : "DET4",
+        (int)runtime_gain_db,
+        rssi,
+        (unsigned)contar_pares_ativos_p2p(),
+        ((int32_t)(led_blink_until_ms - millis()) > 0) ? "true" : "false"
+    );
+    esp_mqtt_client_enqueue(mqtt_client, topic, payload, 0, 0, 1, true);
+#else
+    (void)cur_node_id;
+#endif
+}
+
+static void mqtt_publicar_p2p_cmd(const char *action, int value, uint32_t cmd_seq) {
+#if ENABLE_MQTT_CLIENT
+    if (!mqtt_conectado || mqtt_client == nullptr) return;
+    char payload[128];
+    snprintf(payload, sizeof(payload),
+             "{\"action\":\"%s\",\"value\":%d,\"cmd_seq\":%lu}",
+             action, value, (unsigned long)cmd_seq);
+    esp_mqtt_client_enqueue(mqtt_client, "backsense/p2p/cmd", payload, 0, 1, 0, true);
+#else
+    (void)action; (void)value; (void)cmd_seq;
+#endif
+}
+
+static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data) {
+    (void)handler_args;
+    (void)base;
+    esp_mqtt_event_handle_t event = (esp_mqtt_event_handle_t)event_data;
+    switch ((esp_mqtt_event_id_t)event_id) {
+        case MQTT_EVENT_CONNECTED: {
+            mqtt_conectado = true;
+            mqtt_subscribed_node_id = 0;
+            char nid = (my_node_id >= 'A' && my_node_id <= 'Z') ? my_node_id : 'A';
+            mqtt_assinar_e_publicar_id(nid);
+            mqtt_publicar_status((uint8_t)nid);
+            Serial.printf("[MQTT] Conectado ao broker %s (No %c)\n", mqtt_uri_buf, nid);
+            break;
+        }
+        case MQTT_EVENT_DISCONNECTED:
+            mqtt_conectado = false;
+            mqtt_subscribed_node_id = 0;
+            break;
+        case MQTT_EVENT_DATA: {
+            if (event->topic_len <= 0 || event->data_len <= 0 || mqtt_cmd_queue == nullptr) break;
+            char topic_buf[64];
+            char data_buf[192];
+            int tlen = (event->topic_len < (int)sizeof(topic_buf) - 1) ? event->topic_len : ((int)sizeof(topic_buf) - 1);
+            int dlen = (event->data_len < (int)sizeof(data_buf) - 1) ? event->data_len : ((int)sizeof(data_buf) - 1);
+            memcpy(topic_buf, event->topic, tlen);
+            topic_buf[tlen] = '\0';
+            memcpy(data_buf, event->data, dlen);
+            data_buf[dlen] = '\0';
+
+            BscmCmdPacket cmd;
+            if (parse_mqtt_payload_to_bscm(topic_buf, data_buf, cmd)) {
+                xQueueSend(mqtt_cmd_queue, &cmd, 0);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+static void iniciar_mqtt_cliente() {
+#if ENABLE_MQTT_CLIENT
+    if (mqtt_client != nullptr || !wifi_conectado) return;
+    char nid = (my_node_id >= 'A' && my_node_id <= 'Z') ? my_node_id : 'A';
+    snprintf(mqtt_uri_buf, sizeof(mqtt_uri_buf), "mqtt://%s:%u", SERVER_IP, (unsigned)MQTT_BROKER_PORT);
+    snprintf(mqtt_client_id_buf, sizeof(mqtt_client_id_buf), "backsense-esp-%c-%04X",
+             nid, (unsigned)(my_mac_id & 0xFFFFULL));
+    snprintf(mqtt_lwt_topic_buf, sizeof(mqtt_lwt_topic_buf), "backsense/nodes/%c/lwt",
+             tolower((unsigned char)nid));
+    snprintf(mqtt_lwt_msg_buf, sizeof(mqtt_lwt_msg_buf), "{\"node_id\":\"Nó %c\",\"online\":false}", nid);
+
+    esp_mqtt_client_config_t cfg = {};
+    cfg.broker.address.uri = mqtt_uri_buf;
+    cfg.credentials.client_id = mqtt_client_id_buf;
+    cfg.session.keepalive = 15;
+    cfg.session.last_will.topic = mqtt_lwt_topic_buf;
+    cfg.session.last_will.msg = mqtt_lwt_msg_buf;
+    cfg.session.last_will.msg_len = (int)strlen(mqtt_lwt_msg_buf);
+    cfg.session.last_will.qos = 1;
+    cfg.session.last_will.retain = 1;
+    cfg.network.reconnect_timeout_ms = 3000;
+    cfg.network.timeout_ms = 5000;
+    cfg.task.priority = 3;
+    cfg.task.stack_size = 4096;
+
+    mqtt_client = esp_mqtt_client_init(&cfg);
+    if (mqtt_client != nullptr) {
+        esp_mqtt_client_register_event(mqtt_client, MQTT_EVENT_ANY, mqtt_event_handler, nullptr);
+        esp_mqtt_client_start(mqtt_client);
+        Serial.printf("[MQTT] Cliente iniciado para %s (ID=%s)\n", mqtt_uri_buf, mqtt_client_id_buf);
+    }
+#endif
+}
+
+static void atualizar_botao_boot_p2p(uint8_t cur_node_id) {
+    static bool btn_estavel_pressionado = false;
+    static bool ultimo_bruto = false;
+    static uint32_t ultima_borda_ms = 0;
+    static uint32_t inicio_press_ms = 0;
+    static bool acao_longa_disparada = false;
+    static uint32_t local_p2p_seq = 1;
+
+    uint32_t agora = millis();
+    bool bruto = (digitalRead(PIN_BOOT_BUTTON) == LOW);
+    if (bruto != ultimo_bruto) {
+        ultimo_bruto = bruto;
+        ultima_borda_ms = agora;
+    }
+    if ((agora - ultima_borda_ms) < 40UL) {
+        return;
+    }
+
+    if (bruto && !btn_estavel_pressionado) {
+        btn_estavel_pressionado = true;
+        inicio_press_ms = agora;
+        acao_longa_disparada = false;
+    } else if (bruto && btn_estavel_pressionado && !acao_longa_disparada && (agora - inicio_press_ms) >= 1200UL) {
+        acao_longa_disparada = true;
+        int8_t novo_pause = runtime_streaming_paused ? 0 : 1;
+        uint32_t seq = ((uint32_t)(my_mac_id & 0xFFFFUL) << 16) ^ ((agora + local_p2p_seq++) & 0xFFFFUL);
+        BscmCmdPacket pkt = { {'B','S','C','M'}, '*', REMOTE_OP_PAUSE, novo_pause, 0, seq };
+        enviar_comando_bscm_p2p('*', REMOTE_OP_PAUSE, novo_pause, 0, seq);
+        mqtt_publicar_p2p_cmd("p2p_sync_pause", (int)novo_pause, seq);
+        aplicar_comando_bscm(pkt, cur_node_id, true);
+    } else if (!bruto && btn_estavel_pressionado) {
+        btn_estavel_pressionado = false;
+        if (!acao_longa_disparada && (agora - inicio_press_ms) >= 40UL) {
+            uint32_t seq = ((uint32_t)(my_mac_id & 0xFFFFUL) << 16) ^ ((agora + local_p2p_seq++) & 0xFFFFUL);
+            BscmCmdPacket pkt = { {'B','S','C','M'}, '*', REMOTE_OP_BLINK_LED, 30, 0, seq };
+            enviar_comando_bscm_p2p('*', REMOTE_OP_BLINK_LED, 30, 0, seq);
+            mqtt_publicar_p2p_cmd("p2p_sync_blink", 30, seq);
+            aplicar_comando_bscm(pkt, cur_node_id, true);
         }
     }
 }
@@ -700,33 +1221,42 @@ static void processar_descoberta_p2p(bool enviar_agora) {
     bool novo_indeciso_detectado = false;
     int pkt_len = peer_udp.parsePacket();
     while (pkt_len > 0) {
-        if (pkt_len == (int)sizeof(PeerIdPacket)) {
-            PeerIdPacket rx;
-            peer_udp.read((uint8_t*)&rx, sizeof(rx));
-            if (rx.magic[0] == 'B' && rx.magic[1] == 'S' && rx.magic[2] == 'I' && rx.magic[3] == 'D' &&
-                rx.mac != my_mac_id) {
-                char cid = (rx.claimed_id >= 'A' && rx.claimed_id <= 'Z') ? (char)rx.claimed_id : 0;
-                int slot = -1;
-                int livre = -1;
-                for (int i = 0; i < MAX_PEERS; i++) {
-                    if (peer_table[i].active && peer_table[i].mac == rx.mac) {
-                        slot = i;
-                        break;
+        if (pkt_len <= 32) {
+            uint8_t rx_buf[32];
+            peer_udp.read(rx_buf, pkt_len);
+            if (pkt_len == (int)sizeof(PeerIdPacket)) {
+                PeerIdPacket rx;
+                memcpy(&rx, rx_buf, sizeof(rx));
+                if (rx.magic[0] == 'B' && rx.magic[1] == 'S' && rx.magic[2] == 'I' && rx.magic[3] == 'D' &&
+                    rx.mac != my_mac_id) {
+                    char cid = (rx.claimed_id >= 'A' && rx.claimed_id <= 'Z') ? (char)rx.claimed_id : 0;
+                    int slot = -1;
+                    int livre = -1;
+                    for (int i = 0; i < MAX_PEERS; i++) {
+                        if (peer_table[i].active && peer_table[i].mac == rx.mac) {
+                            slot = i;
+                            break;
+                        }
+                        if (!peer_table[i].active && livre < 0) {
+                            livre = i;
+                        }
                     }
-                    if (!peer_table[i].active && livre < 0) {
-                        livre = i;
+                    if (slot < 0) slot = livre;
+                    if (slot >= 0) {
+                        peer_table[slot].mac = rx.mac;
+                        peer_table[slot].claimed_id = cid;
+                        peer_table[slot].last_seen_ms = millis();
+                        peer_table[slot].active = true;
+                    }
+                    if (cid == 0 && my_node_id != 0) {
+                        novo_indeciso_detectado = true;
                     }
                 }
-                if (slot < 0) slot = livre;
-                if (slot >= 0) {
-                    peer_table[slot].mac = rx.mac;
-                    peer_table[slot].claimed_id = cid;
-                    peer_table[slot].last_seen_ms = millis();
-                    peer_table[slot].active = true;
-                }
-                if (cid == 0 && my_node_id != 0) {
-                    novo_indeciso_detectado = true;
-                }
+            } else if (pkt_len == (int)sizeof(BscmCmdPacket)) {
+                BscmCmdPacket cmd;
+                memcpy(&cmd, rx_buf, sizeof(cmd));
+                uint8_t id_atual = (my_node_id != 0) ? (uint8_t)my_node_id : (uint8_t)'A';
+                aplicar_comando_bscm(cmd, id_atual, true);
             }
         } else {
             peer_udp.flush();
@@ -754,20 +1284,31 @@ static void enfileirar_nack_seq(uint32_t seq) {
 }
 
 static void processar_nack_udp(uint8_t cur_node_id) {
-#if ENABLE_NACK_RETX
-    if (!wifi_conectado || !audio_udp_iniciado || retx_ring == nullptr) return;
+    if (!wifi_conectado || !audio_udp_iniciado) return;
     int pkt_len = udp.parsePacket();
     while (pkt_len > 0) {
-        if (pkt_len == (int)sizeof(BsnkNackPacket)) {
-            BsnkNackPacket rx;
-            udp.read((uint8_t*)&rx, sizeof(rx));
-            if (rx.magic[0] == 'B' && rx.magic[1] == 'S' && rx.magic[2] == 'N' && rx.magic[3] == 'K' &&
-                rx.node_id == cur_node_id) {
-                for (uint8_t k = 0; k < 8; k++) {
-                    if (rx.bitmap & (1u << k)) {
-                        enfileirar_nack_seq(rx.seq_start + k);
+        if (pkt_len <= 32) {
+            uint8_t rx_buf[32];
+            udp.read(rx_buf, pkt_len);
+            if (pkt_len == (int)sizeof(BsnkNackPacket)) {
+#if ENABLE_NACK_RETX
+                if (retx_ring != nullptr) {
+                    BsnkNackPacket rx;
+                    memcpy(&rx, rx_buf, sizeof(rx));
+                    if (rx.magic[0] == 'B' && rx.magic[1] == 'S' && rx.magic[2] == 'N' && rx.magic[3] == 'K' &&
+                        rx.node_id == cur_node_id) {
+                        for (uint8_t k = 0; k < 8; k++) {
+                            if (rx.bitmap & (1u << k)) {
+                                enfileirar_nack_seq(rx.seq_start + k);
+                            }
+                        }
                     }
                 }
+#endif
+            } else if (pkt_len == (int)sizeof(BscmCmdPacket)) {
+                BscmCmdPacket cmd;
+                memcpy(&cmd, rx_buf, sizeof(cmd));
+                aplicar_comando_bscm(cmd, cur_node_id, false);
             }
         } else {
             udp.flush();
@@ -775,20 +1316,21 @@ static void processar_nack_udp(uint8_t cur_node_id) {
         pkt_len = udp.parsePacket();
     }
 
-    uint8_t enviados = 0;
-    while (nack_q_head != nack_q_tail && enviados < NACK_MAX_RETX_PER_LOOP) {
-        uint32_t req_seq = nack_req_seqs[nack_q_head];
-        nack_q_head = (nack_q_head + 1) % NACK_QUEUE_CAP;
-        uint32_t slot = req_seq & (RETX_RING_LEN - 1);
-        if (retx_valid[slot] && retx_ring[slot].seq == req_seq) {
-            udp.beginPacket(SERVER_IP, SERVER_PORT);
-            udp.write((const uint8_t*)&retx_ring[slot], sizeof(AudioPacket));
-            udp.endPacket();
-            enviados++;
+#if ENABLE_NACK_RETX
+    if (retx_ring != nullptr) {
+        uint8_t enviados = 0;
+        while (nack_q_head != nack_q_tail && enviados < NACK_MAX_RETX_PER_LOOP) {
+            uint32_t req_seq = nack_req_seqs[nack_q_head];
+            nack_q_head = (nack_q_head + 1) % NACK_QUEUE_CAP;
+            uint32_t slot = req_seq & (RETX_RING_LEN - 1);
+            if (retx_valid[slot] && retx_ring[slot].seq == req_seq) {
+                udp.beginPacket(SERVER_IP, SERVER_PORT);
+                udp.write((const uint8_t*)&retx_ring[slot], audio_packet_wire_bytes(retx_ring[slot]));
+                udp.endPacket();
+                enviados++;
+            }
         }
     }
-#else
-    (void)cur_node_id;
 #endif
 }
 
@@ -800,10 +1342,13 @@ void task_rede_serial(void *param) {
     fec_pkt.magic[1] = 'E';
     fec_pkt.magic[2] = 'C';
     fec_pkt.magic[3] = '4';
-    fec_pkt.inner_proto = FEC_INNER_PROTO;
+    fec_pkt.inner_proto = runtime_use_adpcm ? 1 : 0;
     fec_pkt.group_len = FEC_GROUP_LEN;
     fec_pkt.sample_rate = SAMPLE_RATE;
     fec_pkt.num_samples = BLOCK_SAMPLES;
+
+    uint32_t last_bsst_ms = 0;
+    uint32_t last_mqtt_status_ms = 0;
 
     while (true) {
         if (Serial.available()) {
@@ -812,45 +1357,82 @@ void task_rede_serial(void *param) {
             if (cmd == 'T' || cmd == 't') MODO_BINARIO_USB = false;
         }
 
+        uint8_t id_atual = (my_node_id != 0) ? (uint8_t)my_node_id : (uint8_t)'A';
+        if (mqtt_cmd_queue != nullptr) {
+            BscmCmdPacket mqtt_cmd;
+            while (xQueueReceive(mqtt_cmd_queue, &mqtt_cmd, 0) == pdTRUE) {
+                aplicar_comando_bscm(mqtt_cmd, id_atual, false);
+            }
+        }
+        atualizar_botao_boot_p2p(id_atual);
+        atualizar_led_rgb_status();
+
         if (wifi_conectado) {
             if (!audio_udp_iniciado) {
                 udp.begin(LOCAL_AUDIO_UDP_PORT);
                 audio_udp_iniciado = true;
             }
+            if (mqtt_client == nullptr) {
+                iniciar_mqtt_cliente();
+            }
             processar_descoberta_p2p(false);
             atualizar_eleicao_id(true);
-            uint8_t id_atual = (my_node_id != 0) ? (uint8_t)my_node_id : (uint8_t)'A';
+            id_atual = (my_node_id != 0) ? (uint8_t)my_node_id : (uint8_t)'A';
+            if (mqtt_conectado && my_node_id != 0 && my_node_id != mqtt_subscribed_node_id) {
+                mqtt_assinar_e_publicar_id(my_node_id);
+                mqtt_publicar_status(id_atual);
+            }
             processar_nack_udp(id_atual);
+
+            uint32_t agora = millis();
+            bool status_forcado = force_status_tx;
+            if (status_forcado || (agora - last_bsst_ms) >= 500UL) {
+                enviar_status_bsst(id_atual);
+                last_bsst_ms = agora;
+                force_status_tx = false;
+            }
+            if (mqtt_conectado && (status_forcado || (agora - last_mqtt_status_ms) >= 2000UL)) {
+                mqtt_publicar_status(id_atual);
+                last_mqtt_status_ms = agora;
+            }
         }
 
-        if (xQueueReceive(audio_queue, &item, pdMS_TO_TICKS(100)) != pdTRUE) {
+        if (pending_reboot && (int32_t)(millis() - pending_reboot_at_ms) >= 0) {
+            ESP.restart();
+        }
+
+        if (xQueueReceive(audio_queue, &item, pdMS_TO_TICKS(45)) != pdTRUE) {
             continue;
         }
         item.pkt.node_id = (my_node_id != 0) ? (uint8_t)my_node_id : (uint8_t)'A';
+        size_t wire_len = audio_packet_wire_bytes(item.pkt);
+        size_t payload_len = audio_packet_payload_bytes(item.pkt);
 
 #if ENABLE_NACK_RETX
         if (retx_ring != nullptr) {
             uint32_t slot = item.pkt.seq & (RETX_RING_LEN - 1);
-            memcpy(&retx_ring[slot], &item.pkt, sizeof(AudioPacket));
+            memcpy(&retx_ring[slot], &item.pkt, wire_len);
             retx_valid[slot] = true;
         }
 #endif
 
         if (wifi_conectado) {
             udp.beginPacket(SERVER_IP, SERVER_PORT);
-            udp.write((const uint8_t*)&item.pkt, sizeof(item.pkt));
+            udp.write((const uint8_t*)&item.pkt, wire_len);
             udp.endPacket();
 
 #if ENABLE_FEC_XOR
+            uint8_t item_proto = (item.pkt.magic[3] == '5') ? 1 : 0;
             uint32_t gbase = item.pkt.seq & ~(uint32_t)(FEC_GROUP_LEN - 1);
-            if (!fec_has_group || fec_pkt.base_seq != gbase) {
+            if (!fec_has_group || fec_pkt.base_seq != gbase || fec_pkt.inner_proto != item_proto) {
                 memset(fec_pkt.xor_payload, 0, sizeof(fec_pkt.xor_payload));
                 fec_pkt.base_seq = gbase;
+                fec_pkt.inner_proto = item_proto;
                 fec_count = 0;
                 fec_has_group = true;
             }
-            const uint8_t* raw_body = ((const uint8_t*)&item.pkt) + 15;
-            for (size_t i = 0; i < FEC_PAYLOAD_BYTES; i++) {
+            const uint8_t* raw_body = ((const uint8_t*)&item.pkt) + AUDIO_HDR_BYTES;
+            for (size_t i = 0; i < payload_len; i++) {
                 fec_pkt.xor_payload[i] ^= raw_body[i];
             }
             fec_count++;
@@ -862,7 +1444,7 @@ void task_rede_serial(void *param) {
                     vTaskDelay(pdMS_TO_TICKS(3));
                 }
                 udp.beginPacket(SERVER_IP, SERVER_PORT);
-                udp.write((const uint8_t*)&fec_pkt, sizeof(fec_pkt));
+                udp.write((const uint8_t*)&fec_pkt, fec_packet_wire_bytes(fec_pkt));
                 udp.endPacket();
                 fec_has_group = false;
                 fec_count = 0;
@@ -880,7 +1462,7 @@ void task_rede_serial(void *param) {
         }
 
         if (MODO_BINARIO_USB) {
-            Serial.write((const uint8_t*)&item.pkt, sizeof(item.pkt));
+            Serial.write((const uint8_t*)&item.pkt, wire_len);
         } else if (item.pkt.seq % 6 == 0) {
             Serial.printf("M1_Topo_RMS:%.1f\tM2_Direita_RMS:%.1f\tM3_Esquerda_RMS:%.1f\t| Picos: M1=%d M2=%d M3=%d\n",
                           item.rms[0], item.rms[1], item.rms[2],
@@ -896,6 +1478,8 @@ void setup() {
     Serial.println("\n=======================================================");
     Serial.println("  INICIANDO DETECTOR ACUSTICO 3x INMP441 (ESP32-S3)");
     Serial.println("=======================================================");
+    pinMode(PIN_BOOT_BUTTON, INPUT_PULLUP);
+    set_led_rgb_status(0, 0, 0);
     my_mac_id = ESP.getEfuseMac();
 
     // Configura eventos de Wi-Fi para diagnóstico em tempo real
@@ -991,18 +1575,23 @@ void setup() {
     Serial.printf("[OK] I2S0=%u/%u B | I2S1=%u/%u B | DC medio (16-bit eq): M1=%.1f M2=%.1f M3=%.1f (DATA_B_Dir=%.1f)\n",
                   (unsigned)ba, (unsigned)sizeof(buf_a), (unsigned)bb, (unsigned)sizeof(buf_b),
                   dc1 / BLOCK_SAMPLES, dc2 / BLOCK_SAMPLES, dc3 / BLOCK_SAMPLES, dc3_dir / BLOCK_SAMPLES);
-    Serial.printf("[OK] Taxa: %d Hz | Bloco: %d amostras (%u B/pacote UDP) | Ganho: +%.1f dB | Limiter >= %.0f%%\n",
-                  SAMPLE_RATE, BLOCK_SAMPLES, (unsigned)sizeof(AudioPacket), AUDIO_GAIN_DB, LIMITER_KNEE * 100.0f);
+    Serial.printf("[OK] Taxa: %d Hz | Bloco: %d amostras (DET5=%u B / DET4=%u B) | Ganho: +%.1f dB | Limiter >= %.0f%%\n",
+                  SAMPLE_RATE, BLOCK_SAMPLES,
+                  (unsigned)(AUDIO_HDR_BYTES + DET5_PAYLOAD_BYTES),
+                  (unsigned)(AUDIO_HDR_BYTES + DET4_PAYLOAD_BYTES),
+                  AUDIO_GAIN_DB, LIMITER_KNEE * 100.0f);
     Serial.printf("[OK] Passa-Faixa 4a ord: %.0f-%.0f Hz | Notch TX %.1f/%.1f/%.1f Hz (Q=%.0f) + Rede 120/240 Hz (Q=%.0f) + Canc. TX %d am.\n",
                   HPF_CUTOFF_HZ, LPF_CUTOFF_HZ,
                   NOTCH_SPECS[0].freq_hz, NOTCH_SPECS[1].freq_hz, NOTCH_SPECS[2].freq_hz, TX_NOTCH_Q,
                   MAINS_NOTCH_Q, BLOCK_SAMPLES);
 
     audio_queue = xQueueCreate(AUDIO_QUEUE_LEN, sizeof(AudioQueueItem));
+    mqtt_cmd_queue = xQueueCreate(8, sizeof(BscmCmdPacket));
     if (audio_queue == nullptr) {
         Serial.println("[ERRO] Falha ao alocar fila FreeRTOS!");
         return;
     }
+    iniciar_mqtt_cliente();
 
 #if ENABLE_NACK_RETX
     size_t retx_bytes = sizeof(AudioPacket) * RETX_RING_LEN;

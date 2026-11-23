@@ -81,8 +81,10 @@ fun Esp32SettingsScreen(
     var nomeDispositivo by remember(esp32Config) { mutableStateOf(esp32Config.nomeDispositivo) }
     var servidorBroker by remember(esp32Config) { mutableStateOf(esp32Config.servidorBroker) }
     var portaBroker by remember(esp32Config) { mutableStateOf(esp32Config.portaBroker.toString()) }
+    var portaMqtt by remember(esp32Config) { mutableStateOf(esp32Config.portaMqtt.toString()) }
     var topicoRuido by remember(esp32Config) { mutableStateOf(esp32Config.topicoRuido) }
     var ganhoOffsetMicrofone by remember(esp32Config) { mutableStateOf(esp32Config.ganhoCalibracaoMicrofoneDb) }
+    var usarMqttDireto by remember(esp32Config) { mutableStateOf(esp32Config.usarMqttDireto) }
     var modoSimuladoAtivo by remember(esp32Config) { mutableStateOf(esp32Config.modoSimuladoAtivo) }
 
     var limiarAviso by remember(thresholdConfig) { mutableStateOf(thresholdConfig.limiarAvisoDb) }
@@ -277,7 +279,7 @@ fun Esp32SettingsScreen(
                     Icon(Icons.Default.SettingsInputAntenna, contentDescription = null, tint = CyanNeon)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "INTEGRAÇÃO DO CIRCUITO ESP-32",
+                        text = "SERVIDOR BACKSENSE 2.0 (WEBSOCKET & MQTT)",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.sp,
@@ -290,7 +292,7 @@ fun Esp32SettingsScreen(
                 OutlinedTextField(
                     value = nomeDispositivo,
                     onValueChange = { nomeDispositivo = it },
-                    label = { Text("Nome do Módulo ESP-32") },
+                    label = { Text("Nome do Sistema / Ambiente") },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = CyanNeon,
                         unfocusedBorderColor = TechSlate700,
@@ -306,7 +308,7 @@ fun Esp32SettingsScreen(
                 OutlinedTextField(
                     value = topicoRuido,
                     onValueChange = { topicoRuido = it },
-                    label = { Text("Tópico MQTT do Microfone") },
+                    label = { Text("Nó Monitorado (GLOBAL ou Nó A, Nó B...)") },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = CyanNeon,
                         unfocusedBorderColor = TechSlate700,
@@ -323,7 +325,7 @@ fun Esp32SettingsScreen(
                     OutlinedTextField(
                         value = servidorBroker,
                         onValueChange = { servidorBroker = it },
-                        label = { Text("Broker / IP ESP32") },
+                        label = { Text("IP do Servidor PC") },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = CyanNeon,
                             unfocusedBorderColor = TechSlate700,
@@ -337,7 +339,7 @@ fun Esp32SettingsScreen(
                     OutlinedTextField(
                         value = portaBroker,
                         onValueChange = { portaBroker = it },
-                        label = { Text("Porta") },
+                        label = { Text("Porta WS") },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = CyanNeon,
                             unfocusedBorderColor = TechSlate700,
@@ -346,6 +348,20 @@ fun Esp32SettingsScreen(
                         ),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
+                    )
+
+                    OutlinedTextField(
+                        value = portaMqtt,
+                        onValueChange = { portaMqtt = it },
+                        label = { Text("MQTT") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = CyanNeon,
+                            unfocusedBorderColor = TechSlate700,
+                            focusedTextColor = TechWhite,
+                            unfocusedTextColor = TechWhite
+                        ),
+                        singleLine = true,
+                        modifier = Modifier.weight(0.9f)
                     )
                 }
 
@@ -357,8 +373,27 @@ fun Esp32SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Simulação de Ruído Ambiente", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TechWhite)
-                        Text("Ativo enquanto o circuito físico real não for conectado", fontSize = 10.sp, color = TechSlate400)
+                        Text("Conectar via Broker MQTT Direto (:1883)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TechWhite)
+                        Text("Usa TCP MQTT nativo p/ telemetria, alertas e comandos P2P; desligado usa WebSocket (:8080)", fontSize = 10.sp, color = TechSlate400)
+                    }
+
+                    Switch(
+                        checked = usarMqttDireto,
+                        onCheckedChange = { usarMqttDireto = it },
+                        colors = SwitchDefaults.colors(checkedTrackColor = CyanNeon, checkedThumbColor = Color.Black)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Modo Simulação Local (Sem Servidor)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TechWhite)
+                        Text("Gera picos simulados localmente para testes sem o BackSense 2.0", fontSize = 10.sp, color = TechSlate400)
                     }
 
                     Switch(
@@ -372,14 +407,17 @@ fun Esp32SettingsScreen(
 
                 Button(
                     onClick = {
-                        val porta = portaBroker.toIntOrNull() ?: 8083
+                        val porta = portaBroker.toIntOrNull() ?: 8080
+                        val pMqtt = portaMqtt.toIntOrNull() ?: 1883
                         onSaveEsp32Config(
                             esp32Config.copy(
                                 nomeDispositivo = nomeDispositivo,
                                 servidorBroker = servidorBroker,
                                 portaBroker = porta,
+                                portaMqtt = pMqtt,
                                 topicoRuido = topicoRuido,
                                 ganhoCalibracaoMicrofoneDb = ganhoOffsetMicrofone,
+                                usarMqttDireto = usarMqttDireto,
                                 modoSimuladoAtivo = modoSimuladoAtivo
                             )
                         )

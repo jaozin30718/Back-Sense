@@ -187,6 +187,13 @@ fun EstruturaPrincipalAplicativo(viewModel: MainViewModel) {
                     AppDestination.DASHBOARD -> SoundDashboardScreen(
                         reading = leituraRuido,
                         alerts = alertas,
+                        connectionStatus = statusConexao,
+                        serverAddress = "${configuracaoEsp32.hostLimpo()}:${if (configuracaoEsp32.usarMqttDireto) configuracaoEsp32.portaMqtt else configuracaoEsp32.portaBroker}",
+                        isSimulated = configuracaoEsp32.modoSimuladoAtivo,
+                        onSelectNode = { viewModel.selecionarNoBackSense(it) },
+                        onRemoteCommand = { alvo, acao, valor -> viewModel.enviarComandoRemotoEsp(alvo, acao, valor) },
+                        onReconnect = { viewModel.reconectarServidor() },
+                        onNavigateToSettings = { viewModel.navegarPara(AppDestination.SETTINGS) },
                         onResetStats = { viewModel.resetarEstatisticas() },
                         onNavigateToAlerts = { viewModel.navegarPara(AppDestination.ALERTS) }
                     )

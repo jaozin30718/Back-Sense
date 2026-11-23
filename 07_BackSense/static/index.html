@@ -179,6 +179,58 @@
 
         <div class="card-block">
           <div class="panel-head">
+            <h2>🎛 Controle Remoto & P2P</h2>
+            <span class="badge" id="remP2pBadge">P2P: 0 pares</span>
+          </div>
+
+          <label class="field-label" for="remTarget">Alvo do Comando</label>
+          <select id="remTarget" class="input-ctrl">
+            <option value="selected">Nó Selecionado (Unicast :5009)</option>
+            <option value="ALL">Todos os ESP32s (Broadcast / P2P :5008)</option>
+          </select>
+
+          <div class="net-summary remote-status-line" id="remNodeStatus">
+            Estado: — | Codec: — | Ganho: — dB | Wi-Fi: —
+          </div>
+
+          <div class="remote-btn-grid">
+            <button class="btn btn-sm btn-toggle" id="btnRemPause" type="button">⏸ Pausar</button>
+            <button class="btn btn-sm" id="btnRemBlink" type="button">💡 Piscar LED</button>
+            <button class="btn btn-sm btn-primary" id="btnRemP2pBlink" type="button">📡 Sync LED P2P</button>
+            <button class="btn btn-sm" id="btnRemCodec" type="button">🔀 Codec: DET5</button>
+          </div>
+
+          <div class="remote-gain-row">
+            <span class="field-label" style="margin:0">Ganho Pré-ESP:</span>
+            <div class="inline-row">
+              <button class="btn btn-sm btn-ghost" id="btnRemGainDown" type="button">-3 dB</button>
+              <strong id="remGainVal" class="remote-gain-val">0 dB</strong>
+              <button class="btn btn-sm btn-ghost" id="btnRemGainUp" type="button">+3 dB</button>
+            </div>
+          </div>
+
+          <div class="remote-btn-grid">
+            <button class="btn btn-sm btn-ghost" id="btnRemReelect" type="button">🆔 Reeleger IDs</button>
+            <button class="btn btn-sm btn-rec" id="btnRemReboot" type="button">🔄 Reiniciar ESP</button>
+          </div>
+
+          <div class="mqtt-box">
+            <div class="panel-head" style="margin-bottom:4px">
+              <span class="field-label" style="margin:0;color:var(--cyan)">📡 Broker MQTT 3.1.1</span>
+              <span class="badge" id="mqttStatusBadge">MQTT :1883 • 0 cli</span>
+            </div>
+            <div class="net-summary mqtt-last-line" id="mqttLastEvent">
+              Aguardando eventos MQTT...
+            </div>
+            <div class="inline-row">
+              <input type="text" id="mqttExternalInput" class="input-ctrl" placeholder="Bridge externo (ex: broker:1883)" />
+              <button class="btn btn-sm btn-ghost" id="btnMqttExternal" type="button">Bridge</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-block">
+          <div class="panel-head">
             <h2>🔌 Fonte de Captura</h2>
           </div>
 

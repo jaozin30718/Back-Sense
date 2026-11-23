@@ -114,4 +114,25 @@ class MainViewModel(aplicacao: Application) : AndroidViewModel(aplicacao) {
     fun limparLogs() {
         repositorioRuido.limparLogs()
     }
+
+    /**
+     * Seleciona o nó ESP32 exibido no decibelímetro ("GLOBAL" ou "Nó A", "Nó B", ...).
+     */
+    fun selecionarNoBackSense(noId: String) {
+        repositorioRuido.selecionarNoMonitorado(noId)
+    }
+
+    /**
+     * Força tentativa imediata de reconexão ao servidor BackSense 2.0.
+     */
+    fun reconectarServidor() {
+        repositorioRuido.reconectarAgora()
+    }
+
+    /**
+     * Dispara comando de controle remoto / P2P para os dispositivos ESP32-S3 via BackSense 2.0.
+     */
+    fun enviarComandoRemotoEsp(targetNode: String, action: String, value: Int = 0) {
+        repositorioRuido.enviarComandoRemoto(targetNode, action, value)
+    }
 }

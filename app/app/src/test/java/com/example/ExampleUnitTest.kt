@@ -43,8 +43,10 @@ class ExampleUnitTest {
     @Test
     fun testarValoresPadraoConfiguracaoEsp32() {
         val configuracao = ConfiguracaoEsp32()
-        assertEquals("esp32/noise/data", configuracao.topicoRuido)
-        assertTrue(configuracao.modoSimuladoAtivo)
+        assertEquals("GLOBAL", configuracao.topicoRuido)
+        assertEquals(8080, configuracao.portaBroker)
+        assertEquals("ws://192.168.0.234:8080/ws/telemetry", configuracao.endpointWsUrl())
+        assertFalse(configuracao.modoSimuladoAtivo)
         assertEquals(0.0f, configuracao.ganhoCalibracaoMicrofoneDb, 0.001f)
     }
 

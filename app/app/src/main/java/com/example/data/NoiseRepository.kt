@@ -9,6 +9,7 @@ import com.example.model.LeituraRuido
 import com.example.model.PontoHistoricoRuido
 import com.example.model.SeveridadeRuido
 import com.example.model.StatusConexaoEsp32
+import com.example.model.TelemetriaBackSense
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,8 +20,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -33,105 +36,176 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Repositório central que gerencia os dados de áudio coletados pelo microfone do ESP-32,
- * realiza cálculos acústicos como Leq (nível equivalente contínuo), monitora limiares de segurança
- * e orquestra a comunicação online e modo offline.
+ * Repositório central integrado ao BackSense 2.0 (`07_BackSense`):
+ * consome telemetria em tempo real via WebSocket (`/ws/telemetry`),
+ * histórico de alertas NR-15 via HTTP (`/api/reports`), e mantém
+ * modo simulado ou offline como fallback configurável.
  */
 class NoiseRepository(
-    private val contexto: Context,
+    contexto: Context,
     private val assistenteNotificacao: NotificationHelper,
     private val escopoCorrotina: CoroutineScope
 ) {
-    // Cliente HTTP e WebSocket para comunicação com o Broker MQTT
+    private val prefs = contexto.getSharedPreferences("backsense_prefs", Context.MODE_PRIVATE)
+
     private val clienteOkHttp = OkHttpClient.Builder()
-        .readTimeout(10, TimeUnit.SECONDS)
-        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS) // WebSocket contínuo sem timeout de leitura ociosa
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .pingInterval(10, TimeUnit.SECONDS)
+        .build()
+
+    private val clienteHttpCurto = OkHttpClient.Builder()
+        .readTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
         .build()
 
     private var webSocketAtivo: WebSocket? = null
+    private val mqttClient = BackSenseMqttClient(
+        scope = escopoCorrotina,
+        onConnectionChanged = { conectado, motivo ->
+            escopoCorrotina.launch(Dispatchers.Main.immediate) {
+                if (!_configuracaoEsp32.value.usarMqttDireto ||
+                    _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE
+                ) return@launch
+                if (conectado) {
+                    _statusConexao.value = StatusConexaoEsp32.CONECTADO
+                    val cfg = _configuracaoEsp32.value
+                    registrarLogPacote("[MQTT] Conectado a ${cfg.hostLimpo()}:${cfg.portaMqtt}")
+                } else {
+                    _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
+                    registrarLogPacote("[MQTT] Desconectado (${motivo ?: "reconectando..."})")
+                }
+            }
+        },
+        onMessageReceived = { topic, payload ->
+            tratarMensagemMqttRecebida(topic, payload)
+        }
+    )
     private var tarefaTelemetria: Job? = null
+    private var tarefaReconexao: Job? = null
     private var contadorPassos = 0L
+    private var ultimoPontoGraficoMs = 0L
+    private var ultimoLogMs = 0L
 
-    // Estado da conexão com o ESP-32
-    private val _statusConexao = MutableStateFlow(StatusConexaoEsp32.CONECTADO)
+    private val _statusConexao = MutableStateFlow(StatusConexaoEsp32.DESCONECTADO)
     val statusConexao: StateFlow<StatusConexaoEsp32> = _statusConexao.asStateFlow()
 
-    // Configuração de rede e dispositivo ESP-32
-    private val _configuracaoEsp32 = MutableStateFlow(ConfiguracaoEsp32())
+    private val _configuracaoEsp32 = MutableStateFlow(carregarConfigEsp32())
     val configuracaoEsp32: StateFlow<ConfiguracaoEsp32> = _configuracaoEsp32.asStateFlow()
 
-    // Configurações de limiares acústicos de alerta
-    private val _configuracaoLimiar = MutableStateFlow(ConfiguracaoLimiarRuido())
+    private val _configuracaoLimiar = MutableStateFlow(carregarConfigLimiar())
     val configuracaoLimiar: StateFlow<ConfiguracaoLimiarRuido> = _configuracaoLimiar.asStateFlow()
 
-    // Leitura atual do microfone com histórico e estatísticas
     private val _leituraRuido = MutableStateFlow(LeituraRuido())
     val leituraRuido: StateFlow<LeituraRuido> = _leituraRuido.asStateFlow()
 
-    // Lista de alertas de ruídos excessivos disparados
     private val _alertas = MutableStateFlow<List<AlertaRuido>>(emptyList())
     val alertas: StateFlow<List<AlertaRuido>> = _alertas.asStateFlow()
 
-    // Controle de pausa e retomada da escuta
     private val _estaMonitorando = MutableStateFlow(true)
     val estaMonitorando: StateFlow<Boolean> = _estaMonitorando.asStateFlow()
 
-    // Histórico de mensagens e pacotes recebidos
     private val _registrosPacotes = MutableStateFlow<List<String>>(emptyList())
     val registrosPacotes: StateFlow<List<String>> = _registrosPacotes.asStateFlow()
 
     init {
         iniciarHistoricoInicial()
         iniciarLoopTelemetria()
+        aplicarModoDeOperacao()
     }
 
-    /**
-     * Inicializa a série histórica com amostras acústicas de base para visualização imediata nos gráficos.
-     */
-    private fun iniciarHistoricoInicial() {
-        val agora = System.currentTimeMillis()
-        val pontosIniciais = mutableListOf<PontoHistoricoRuido>()
-        val nivelBaseDb = 48f
-
-        for (i in 30 downTo 0) {
-            val momento = agora - (i * 1000L)
-            val variacaoRuido = ((sin(i * 0.3) * 6f) + (Random.nextFloat() * 4f - 2f)).toFloat()
-            val decibeisCalculados = (nivelBaseDb + variacaoRuido).coerceIn(30f, 110f)
-            pontosIniciais.add(PontoHistoricoRuido(momento, decibeisCalculados))
-        }
-
-        val listaValores = pontosIniciais.map { it.decibeis }
-        val menorDb = listaValores.minOrNull() ?: 38f
-        val maiorDb = listaValores.maxOrNull() ?: 60f
-        val leqMedio = calcularLeq(listaValores)
-
-        _leituraRuido.value = LeituraRuido(
-            decibeisAtuais = listaValores.last(),
-            decibeisPico = maiorDb,
-            decibeisMinimo = menorDb,
-            decibeisMaximo = maiorDb,
-            leqEquivalente = leqMedio,
-            categoria = categorizarRuido(listaValores.last()),
-            historicoPontos = pontosIniciais,
-            ultimaAtualizacao = agora
+    private fun carregarConfigEsp32(): ConfiguracaoEsp32 {
+        val padrao = ConfiguracaoEsp32()
+        return ConfiguracaoEsp32(
+            nomeDispositivo = prefs.getString("nome_disp", padrao.nomeDispositivo) ?: padrao.nomeDispositivo,
+            servidorBroker = prefs.getString("host", padrao.servidorBroker) ?: padrao.servidorBroker,
+            portaBroker = prefs.getInt("porta", padrao.portaBroker),
+            portaMqtt = prefs.getInt("porta_mqtt", padrao.portaMqtt),
+            topicoRuido = prefs.getString("no_alvo", padrao.topicoRuido) ?: padrao.topicoRuido,
+            topicoAlerta = padrao.topicoAlerta,
+            ganhoCalibracaoMicrofoneDb = prefs.getFloat("ganho_db", padrao.ganhoCalibracaoMicrofoneDb),
+            utilizaWebSocket = true,
+            usarMqttDireto = prefs.getBoolean("usar_mqtt_direto", padrao.usarMqttDireto),
+            modoSimuladoAtivo = prefs.getBoolean("modo_simulado", padrao.modoSimuladoAtivo)
         )
     }
 
-    /**
-     * Inicia a rotina em segundo plano que recebe ou simula as leituras do microfone.
-     */
+    private fun carregarConfigLimiar(): ConfiguracaoLimiarRuido {
+        val padrao = ConfiguracaoLimiarRuido()
+        return ConfiguracaoLimiarRuido(
+            limiarAvisoDb = prefs.getFloat("limiar_aviso", padrao.limiarAvisoDb),
+            limiarCriticoDb = prefs.getFloat("limiar_critico", padrao.limiarCriticoDb),
+            alertasAtivos = prefs.getBoolean("alertas_ativos", padrao.alertasAtivos),
+            vibracaoAtiva = prefs.getBoolean("vibracao_ativa", padrao.vibracaoAtiva),
+            notificacaoHeadsUpAtiva = padrao.notificacaoHeadsUpAtiva
+        )
+    }
+
+    private fun salvarConfigEsp32Prefs(cfg: ConfiguracaoEsp32) {
+        prefs.edit()
+            .putString("nome_disp", cfg.nomeDispositivo)
+            .putString("host", cfg.servidorBroker)
+            .putInt("porta", cfg.portaBroker)
+            .putInt("porta_mqtt", cfg.portaMqtt)
+            .putString("no_alvo", cfg.topicoRuido)
+            .putFloat("ganho_db", cfg.ganhoCalibracaoMicrofoneDb)
+            .putBoolean("usar_mqtt_direto", cfg.usarMqttDireto)
+            .putBoolean("modo_simulado", cfg.modoSimuladoAtivo)
+            .apply()
+    }
+
+    private fun salvarConfigLimiarPrefs(cfg: ConfiguracaoLimiarRuido) {
+        prefs.edit()
+            .putFloat("limiar_aviso", cfg.limiarAvisoDb)
+            .putFloat("limiar_critico", cfg.limiarCriticoDb)
+            .putBoolean("alertas_ativos", cfg.alertasAtivos)
+            .putBoolean("vibracao_ativa", cfg.vibracaoAtiva)
+            .apply()
+    }
+
+    private fun iniciarHistoricoInicial() {
+        val agora = System.currentTimeMillis()
+        if (_configuracaoEsp32.value.modoSimuladoAtivo) {
+            val pontos = (20 downTo 0).map { i ->
+                val v = (48f + sin(i * 0.3) * 5f).toFloat().coerceIn(30f, 110f)
+                PontoHistoricoRuido(agora - i * 1000L, v)
+            }
+            val vals = pontos.map { it.decibeis }
+            _leituraRuido.value = LeituraRuido(
+                decibeisAtuais = vals.last(),
+                decibeisPico = vals.maxOrNull() ?: 55f,
+                decibeisMinimo = vals.minOrNull() ?: 42f,
+                decibeisMaximo = vals.maxOrNull() ?: 55f,
+                leqEquivalente = calcularLeq(vals),
+                categoria = categorizarRuido(vals.last()),
+                historicoPontos = pontos,
+                ultimaAtualizacao = agora
+            )
+        } else {
+            _leituraRuido.value = LeituraRuido(
+                decibeisAtuais = 30.0f,
+                decibeisPico = 30.0f,
+                decibeisMinimo = 30.0f,
+                decibeisMaximo = 30.0f,
+                leqEquivalente = 30.0f,
+                categoria = CategoriaRuido.SILENCIOSO,
+                historicoPontos = emptyList(),
+                ultimaAtualizacao = agora
+            )
+        }
+    }
+
     private fun iniciarLoopTelemetria() {
         tarefaTelemetria?.cancel()
         tarefaTelemetria = escopoCorrotina.launch(Dispatchers.Default) {
             while (isActive) {
-                delay(1200) // Taxa de amostragem padrão de 1,2 segundos
+                delay(1000)
                 contadorPassos++
 
                 if (!_estaMonitorando.value || _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) {
                     continue
                 }
 
-                // Enquanto o circuito físico não estiver plugado, executa simulação realista de ruído
                 if (_configuracaoEsp32.value.modoSimuladoAtivo) {
                     simularAmostraMicrofone()
                 }
@@ -139,64 +213,171 @@ class NoiseRepository(
         }
     }
 
-    /**
-     * Simula ruídos ambientes normais com picos esporádicos (conversação, fechamento de portas, máquinas).
-     */
+    private fun aplicarModoDeOperacao() {
+        val cfg = _configuracaoEsp32.value
+        if (_statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) {
+            fecharWebSocketSilencioso()
+            mqttClient.stop()
+            return
+        }
+        if (cfg.modoSimuladoAtivo) {
+            fecharWebSocketSilencioso()
+            mqttClient.stop()
+            tarefaReconexao?.cancel()
+            _statusConexao.value = StatusConexaoEsp32.CONECTADO
+            _leituraRuido.update {
+                it.copy(backSense = TelemetriaBackSense(conectadoAoServidor = false, protocoloAtivo = "Simulação"))
+            }
+            registrarLogPacote("[SIM] Modo de simulação local ativo.")
+        } else if (cfg.usarMqttDireto) {
+            fecharWebSocketSilencioso()
+            tarefaReconexao?.cancel()
+            conectarBackSenseMqtt()
+        } else {
+            mqttClient.stop()
+            conectarBackSenseWebSocket()
+        }
+    }
+
+    private fun conectarBackSenseMqtt() {
+        val cfg = _configuracaoEsp32.value
+        _statusConexao.value = StatusConexaoEsp32.CONECTANDO
+        val clientId = "backsense-android-${UUID.randomUUID().toString().take(6)}"
+        registrarLogPacote("[MQTT] Conectando em ${cfg.hostLimpo()}:${cfg.portaMqtt}...")
+        mqttClient.start(
+            host = cfg.hostLimpo(),
+            port = cfg.portaMqtt,
+            clientId = clientId,
+            topics = listOf(
+                "backsense/telemetry",
+                "backsense/nodes/+/status",
+                "backsense/nodes/+/lwt",
+                "backsense/nr15/alerts",
+                "backsense/p2p/cmd"
+            )
+        )
+    }
+
+    private fun tratarMensagemMqttRecebida(topic: String, payload: String) {
+        if (!_estaMonitorando.value || _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) return
+        val cfgAtual = _configuracaoEsp32.value
+        when {
+            topic == "backsense/telemetry" -> {
+                val parsed = parseBackSenseSnapshot(
+                    payload,
+                    cfgAtual.topicoRuido,
+                    cfgAtual.ganhoCalibracaoMicrofoneDb
+                ) ?: return
+                if (parsed.temNoOnline) {
+                    processarNovaAmostraRuido(
+                        valorDecibeis = parsed.dbMedido,
+                        telemetria = parsed.telemetria,
+                        forcarPontoGrafico = false
+                    )
+                } else {
+                    _leituraRuido.update {
+                        it.copy(backSense = parsed.telemetria, ultimaAtualizacao = System.currentTimeMillis())
+                    }
+                }
+            }
+            topic == "backsense/nr15/alerts" -> {
+                val obj = runCatching { JSONObject(payload) }.getOrNull() ?: return
+                val level = obj.optString("level", "WARNING")
+                val spl = obj.optDouble("spl_db", 0.0).toFloat()
+                val msg = obj.optString("message", "Alerta NR-15 via MQTT")
+                val node = obj.optString("node_id", "BackSense")
+                val sev = if (level == "CRITICAL") SeveridadeRuido.CRITICO else SeveridadeRuido.AVISO
+                val alerta = AlertaRuido(
+                    identificador = UUID.randomUUID().toString(),
+                    decibeisRegistrados = spl,
+                    severidade = sev,
+                    titulo = "[$node] $level NR-15 (MQTT)",
+                    mensagem = msg,
+                    carimboTempo = System.currentTimeMillis(),
+                    estaReconhecido = false
+                )
+                _alertas.update { listOf(alerta) + it.take(39) }
+                registrarLogPacote("[MQTT-ALERTA] $node: $level (${String.format("%.1f", spl)} dB)")
+            }
+            topic.endsWith("/status") || topic.endsWith("/lwt") || topic == "backsense/p2p/cmd" -> {
+                registrarLogPacote("[MQTT] $topic -> ${payload.take(90)}")
+            }
+        }
+    }
+
     private fun simularAmostraMicrofone() {
         val ganhoOffset = _configuracaoEsp32.value.ganhoCalibracaoMicrofoneDb
-        val chanceDePico = Random.nextInt(100) < 12 // 12% de probabilidade de pico súbito de ruído
-        val ruídoBase = 46.0f + (sin(contadorPassos * 0.35) * 8.0f).toFloat()
+        val chanceDePico = Random.nextInt(100) < 12
+        val ruidoBase = 46.0f + (sin(contadorPassos * 0.35) * 8.0f).toFloat()
 
         val valorBrutoDb = if (chanceDePico) {
-            Random.nextFloat() * 22f + 72f // Pico de 72 a 94 dB
+            Random.nextFloat() * 22f + 72f
         } else {
-            ruídoBase + (Random.nextFloat() * 6f - 3f)
+            ruidoBase + (Random.nextFloat() * 6f - 3f)
         }
 
         val valorComGanho = ((valorBrutoDb + ganhoOffset) * 10).toInt() / 10f
-        val valorFinalClamped = valorComGanho.coerceIn(25f, 125f)
-
-        processarNovaAmostraRuido(valorFinalClamped)
+        processarNovaAmostraRuido(valorComGanho.coerceIn(25f, 125f))
     }
 
-    /**
-     * Processa uma nova amostra em decibéis vinda do microfone físico do ESP-32 ou do simulador.
-     */
-    fun processarNovaAmostraRuido(valorDecibeis: Float) {
+    fun processarNovaAmostraRuido(
+        valorDecibeis: Float,
+        telemetria: TelemetriaBackSense? = null,
+        forcarPontoGrafico: Boolean = true
+    ) {
         val agora = System.currentTimeMillis()
         val leituraAtual = _leituraRuido.value
 
-        // Adiciona ao histórico mantendo as últimas 45 amostras na janela temporal
-        val novoHistorico = (leituraAtual.historicoPontos + PontoHistoricoRuido(agora, valorDecibeis)).takeLast(45)
-        val todosValores = novoHistorico.map { it.decibeis }
+        val atualizaGrafico = forcarPontoGrafico || (agora - ultimoPontoGraficoMs) >= 240L
+        val novoHistorico = if (atualizaGrafico) {
+            ultimoPontoGraficoMs = agora
+            (leituraAtual.historicoPontos + PontoHistoricoRuido(agora, valorDecibeis)).takeLast(45)
+        } else {
+            leituraAtual.historicoPontos
+        }
 
-        val novoMinimo = minOf(leituraAtual.decibeisMinimo, valorDecibeis)
-        val novoMaximo = maxOf(leituraAtual.decibeisMaximo, valorDecibeis)
-        val novoPico = maxOf(valorDecibeis, leituraAtual.decibeisPico * 0.98f) // Decaimento suave de pico
+        val todosValores = if (novoHistorico.isNotEmpty()) {
+            novoHistorico.map { it.decibeis }
+        } else {
+            listOf(valorDecibeis)
+        }
+
+        val semLeituraRealAnterior = leituraAtual.historicoPontos.isEmpty()
+        val novoMinimo = if (semLeituraRealAnterior) valorDecibeis else minOf(leituraAtual.decibeisMinimo, valorDecibeis)
+        val novoMaximo = if (semLeituraRealAnterior) valorDecibeis else maxOf(leituraAtual.decibeisMaximo, valorDecibeis)
+        val novoPico = maxOf(valorDecibeis, if (semLeituraRealAnterior) valorDecibeis else leituraAtual.decibeisPico * 0.985f)
         val leqCalculado = calcularLeq(todosValores)
         val categoriaCalculada = categorizarRuido(valorDecibeis)
 
         _leituraRuido.value = leituraAtual.copy(
-            decibeisAtuais = valorDecibeis,
+            decibeisAtuais = ((valorDecibeis * 10).toInt() / 10f),
             decibeisPico = (novoPico * 10).toInt() / 10f,
             decibeisMinimo = (novoMinimo * 10).toInt() / 10f,
             decibeisMaximo = (novoMaximo * 10).toInt() / 10f,
             leqEquivalente = leqCalculado,
             categoria = categoriaCalculada,
             historicoPontos = novoHistorico,
-            ultimaAtualizacao = agora
+            ultimaAtualizacao = agora,
+            backSense = telemetria ?: leituraAtual.backSense
         )
 
-        registrarLogPacote("[MIC-ESP32] Nível: $valorDecibeis dB(A) | Leq: $leqCalculado dB | Categoria: ${categoriaCalculada.rotulo}")
+        if (forcarPontoGrafico || (agora - ultimoLogMs) >= 1200L) {
+            ultimoLogMs = agora
+            val tag = if (telemetria != null && telemetria.conectadoAoServidor) {
+                val res = if (telemetria.fecRecuperados + telemetria.nackRecuperados > 0) {
+                    " | FEC:${telemetria.fecRecuperados} NACK:${telemetria.nackRecuperados}"
+                } else ""
+                "[BS2 ${telemetria.noEmFoco}/${telemetria.protocoloAtivo}] ${String.format("%.1f", valorDecibeis)} dB(A) | Leq: $leqCalculado | Dose: ${telemetria.dose8hPct.toInt()}%$res"
+            } else {
+                "[SIM] ${String.format("%.1f", valorDecibeis)} dB(A) | Leq: $leqCalculado dB | ${categoriaCalculada.rotulo}"
+            }
+            registrarLogPacote(tag)
+        }
 
-        // Avalia se o ruído ultrapassou os limites configurados
-        verificarLimiaresRuido(valorDecibeis)
+        verificarLimiaresRuido(valorDecibeis, telemetria?.noEmFoco)
     }
 
-    /**
-     * Verifica os limiares de segurança (Aviso e Crítico) e emite alerta caso excedidos.
-     */
-    private fun verificarLimiaresRuido(decibeis: Float) {
+    private fun verificarLimiaresRuido(decibeis: Float, noId: String? = null) {
         val config = _configuracaoLimiar.value
         if (!config.alertasAtivos) return
 
@@ -205,18 +386,19 @@ class NoiseRepository(
 
         if (ehCritico || ehAviso) {
             val agora = System.currentTimeMillis()
-            // Evita disparar alertas duplicados num intervalo menor que 20 segundos
             val possuiAlertaRecente = _alertas.value.any {
                 (agora - it.carimboTempo) < 20_000L && !it.estaReconhecido
             }
 
             if (!possuiAlertaRecente) {
                 val severidade = if (ehCritico) SeveridadeRuido.CRITICO else SeveridadeRuido.AVISO
-                val tituloAlerta = if (ehCritico) "Ruído Crítico Detectado!" else "Ruído Elevado (Atenção)"
+                val prefixoNo = noId?.let { "[$it] " } ?: ""
+                val tituloAlerta = if (ehCritico) "Ruído Crítico NR-15!" else "Atenção: Nível de Ação"
+                val decFmt = String.format("%.1f", decibeis)
                 val mensagemAlerta = if (ehCritico)
-                    "Microfone do ESP-32 detectou $decibeis dB(A), ultrapassando o limiar seguro de ${config.limiarCriticoDb} dB."
+                    "${prefixoNo}Pressão sonora em $decFmt dB(A), excedendo o limite de ${config.limiarCriticoDb} dB(A)."
                 else
-                    "Pressão sonora em $decibeis dB(A), acima do limiar de aviso de ${config.limiarAvisoDb} dB."
+                    "${prefixoNo}Pressão sonora em $decFmt dB(A), acima do limiar de aviso de ${config.limiarAvisoDb} dB(A)."
 
                 val novoAlerta = AlertaRuido(
                     identificador = UUID.randomUUID().toString(),
@@ -228,7 +410,7 @@ class NoiseRepository(
                     estaReconhecido = false
                 )
 
-                _alertas.update { listOf(novoAlerta) + it.take(30) }
+                _alertas.update { listOf(novoAlerta) + it.take(39) }
 
                 if (config.notificacaoHeadsUpAtiva) {
                     assistenteNotificacao.dispararNotificacao(
@@ -242,10 +424,6 @@ class NoiseRepository(
         }
     }
 
-    /**
-     * Calcula o Nível Sonoro Contínuo Equivalente (Leq) usando a média logarítmica de energia acústica:
-     * Leq = 10 * log10( (1/N) * sum( 10^(dB/10) ) )
-     */
     private fun calcularLeq(valoresDecibeis: List<Float>): Float {
         if (valoresDecibeis.isEmpty()) return 0f
         var somaEnergiaLinear = 0.0
@@ -256,9 +434,6 @@ class NoiseRepository(
         return ((leq * 10).toInt() / 10f).coerceIn(20f, 130f)
     }
 
-    /**
-     * Classifica o nível sonoro medido em faixas de conforto acústico e segurança.
-     */
     private fun categorizarRuido(decibeis: Float): CategoriaRuido {
         return when {
             decibeis < 40f -> CategoriaRuido.SILENCIOSO
@@ -269,17 +444,11 @@ class NoiseRepository(
         }
     }
 
-    /**
-     * Alterna o estado de monitoramento (pausa ou retoma a coleta do microfone).
-     */
     fun alternarMonitoramento() {
         _estaMonitorando.value = !_estaMonitorando.value
         registrarLogPacote(if (_estaMonitorando.value) "[APP] Monitoramento retomado." else "[APP] Monitoramento pausado.")
     }
 
-    /**
-     * Zera as métricas estatísticas acumuladas da sessão (mínimo, máximo, pico e Leq).
-     */
     fun resetarEstatisticas() {
         val valorAtual = _leituraRuido.value.decibeisAtuais
         _leituraRuido.update {
@@ -294,118 +463,262 @@ class NoiseRepository(
         registrarLogPacote("[APP] Estatísticas de ruído da sessão resetadas.")
     }
 
-    /**
-     * Alterna entre o modo online e o modo offline (cache local dos dados).
-     */
     fun alternarModoOffline() {
         val statusAtual = _statusConexao.value
         if (statusAtual == StatusConexaoEsp32.MODO_OFFLINE) {
-            _statusConexao.value = StatusConexaoEsp32.CONECTADO
-            registrarLogPacote("[ESP32] Modo Online ativado. Conectado ao fluxo do microfone.")
+            _statusConexao.value = StatusConexaoEsp32.CONECTANDO
+            registrarLogPacote("[APP] Modo Online reativado.")
+            aplicarModoDeOperacao()
         } else {
+            tarefaReconexao?.cancel()
+            fecharWebSocketSilencioso()
+            mqttClient.stop()
             _statusConexao.value = StatusConexaoEsp32.MODO_OFFLINE
-            registrarLogPacote("[ESP32] Modo Offline ativado. Exibindo dados locais em cache.")
+            registrarLogPacote("[APP] Modo Offline ativo. Mantendo último estado em cache.")
         }
     }
 
-    /**
-     * Atualiza as configurações de limiares de alerta de ruído.
-     */
     fun atualizarConfiguracaoLimiar(novaConfiguracao: ConfiguracaoLimiarRuido) {
         _configuracaoLimiar.value = novaConfiguracao
-        registrarLogPacote("[CONFIG] Limiares acústicos atualizados: Aviso=${novaConfiguracao.limiarAvisoDb}dB, Crítico=${novaConfiguracao.limiarCriticoDb}dB")
+        salvarConfigLimiarPrefs(novaConfiguracao)
+        registrarLogPacote("[CONFIG] Limiares NR-15 salvos: Aviso=${novaConfiguracao.limiarAvisoDb.toInt()}dB, Crítico=${novaConfiguracao.limiarCriticoDb.toInt()}dB")
     }
 
-    /**
-     * Atualiza as configurações de conexão e microfone do ESP-32.
-     */
     fun atualizarConfiguracaoEsp32(novaConfiguracao: ConfiguracaoEsp32) {
-        _configuracaoEsp32.value = novaConfiguracao
-        registrarLogPacote("[CONFIG] Parâmetros ESP-32 atualizados (Tópico: ${novaConfiguracao.topicoRuido}, Ganho: ${novaConfiguracao.ganhoCalibracaoMicrofoneDb}dB)")
-        conectarWebSocketSeHabilitado()
+        val norm = novaConfiguracao.copy(topicoRuido = normalizarAlvoNo(novaConfiguracao.topicoRuido))
+        _configuracaoEsp32.value = norm
+        salvarConfigEsp32Prefs(norm)
+        registrarLogPacote("[CONFIG] Alvo BackSense salvo: ${norm.endpointWsUrl()} (Nó=${norm.topicoRuido})")
+        if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE) {
+            aplicarModoDeOperacao()
+        }
+    }
+
+    fun selecionarNoMonitorado(noId: String) {
+        val norm = normalizarAlvoNo(noId)
+        val atual = _configuracaoEsp32.value
+        _configuracaoEsp32.value = atual.copy(topicoRuido = norm)
+        salvarConfigEsp32Prefs(_configuracaoEsp32.value)
+        if (norm != "GLOBAL") {
+            val cmd = JSONObject().put("cmd", "select_node").put("node_id", norm).toString()
+            webSocketAtivo?.send(cmd)
+        }
+        registrarLogPacote("[BS2] Foco alterado para: $norm")
     }
 
     /**
-     * Tenta conexão direta via WebSocket com o broker MQTT do ESP-32.
+     * Envia comando de controle remoto e/ou sincronismo P2P para um nó específico ou `ALL`.
      */
-    private fun conectarWebSocketSeHabilitado() {
-        try {
-            webSocketAtivo?.close(1000, "Reconectando")
-            val config = _configuracaoEsp32.value
-            val url = "ws://${config.servidorBroker}:${config.portaBroker}/mqtt"
+    fun enviarComandoRemoto(targetNode: String, action: String, value: Int = 0) {
+        val alvo = if (targetNode.equals("ALL", ignoreCase = true) ||
+            targetNode.equals("GLOBAL", ignoreCase = true)
+        ) {
+            "ALL"
+        } else {
+            normalizarAlvoNo(targetNode)
+        }
 
+        if (_configuracaoEsp32.value.usarMqttDireto) {
+            val topico = when {
+                action.startsWith("p2p_", ignoreCase = true) -> "backsense/p2p/cmd"
+                alvo == "ALL" -> "backsense/nodes/all/cmd"
+                else -> {
+                    val key = alvo.lastOrNull { it.isLetterOrDigit() }?.lowercaseChar() ?: 'a'
+                    "backsense/nodes/$key/cmd"
+                }
+            }
+            val cmdSeq = (System.currentTimeMillis() and 0x7FFF_FFFFL).toInt()
+            val mqttJson = JSONObject()
+                .put("target", alvo)
+                .put("action", action)
+                .put("value", value)
+                .put("cmd_seq", cmdSeq)
+                .toString()
+
+            escopoCorrotina.launch(Dispatchers.IO) {
+                val ok = mqttClient.publish(topico, mqttJson, qos = 1, retain = false)
+                registrarLogPacote(
+                    if (ok) "[CTRL->MQTT] $topico: $action ($value)"
+                    else "[CTRL-ERRO] MQTT desconectado ao publicar em $topico"
+                )
+            }
+            return
+        }
+
+        val wsPayload = JSONObject()
+            .put("cmd", "remote_control")
+            .put("target_node", alvo)
+            .put("action", action)
+            .put("value", value)
+            .toString()
+
+        val wsEnviado = webSocketAtivo?.send(wsPayload) == true
+        if (wsEnviado) {
+            registrarLogPacote("[CTRL->WS] $alvo: $action ($value)")
+            return
+        }
+
+        val httpUrl = _configuracaoEsp32.value.endpointRemoteControlUrl()
+        val httpJson = JSONObject()
+            .put("target_node", alvo)
+            .put("action", action)
+            .put("value", value)
+            .toString()
+
+        escopoCorrotina.launch(Dispatchers.IO) {
+            runCatching {
+                val body = httpJson.toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url(httpUrl).post(body).build()
+                clienteHttpCurto.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        registrarLogPacote("[CTRL->HTTP] $alvo: $action ($value)")
+                    } else {
+                        registrarLogPacote("[CTRL-ERRO] HTTP ${resp.code} ao enviar $action para $alvo")
+                    }
+                }
+            }.onFailure { err ->
+                registrarLogPacote("[CTRL-ERRO] Falha ao enviar $action: ${err.message}")
+            }
+        }
+    }
+
+    fun reconectarAgora() {
+        if (_statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) {
+            _statusConexao.value = StatusConexaoEsp32.CONECTANDO
+        }
+        aplicarModoDeOperacao()
+    }
+
+    private fun fecharWebSocketSilencioso() {
+        try {
+            webSocketAtivo?.close(1000, "Encerrando")
+        } catch (_: Exception) {
+        }
+        webSocketAtivo = null
+    }
+
+    private fun agendarReconexao() {
+        val cfg = _configuracaoEsp32.value
+        if (cfg.modoSimuladoAtivo || _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) return
+        if (tarefaReconexao?.isActive == true) return
+        tarefaReconexao = escopoCorrotina.launch(Dispatchers.IO) {
+            delay(3000)
+            val atual = _configuracaoEsp32.value
+            if (!atual.modoSimuladoAtivo &&
+                _statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE &&
+                _statusConexao.value != StatusConexaoEsp32.CONECTADO
+            ) {
+                conectarBackSenseWebSocket()
+            }
+        }
+    }
+
+    private fun conectarBackSenseWebSocket() {
+        tarefaReconexao?.cancel()
+        fecharWebSocketSilencioso()
+        val cfg = _configuracaoEsp32.value
+        if (cfg.modoSimuladoAtivo || _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) return
+
+        val url = cfg.endpointWsUrl()
+        _statusConexao.value = StatusConexaoEsp32.CONECTANDO
+        registrarLogPacote("[WS] Conectando ao BackSense 2.0: $url")
+
+        try {
             val requisicao = Request.Builder().url(url).build()
             webSocketAtivo = clienteOkHttp.newWebSocket(requisicao, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    registrarLogPacote("[ESP32-MQTT] Conectado ao Broker para escuta do microfone: $url")
                     if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE) {
                         _statusConexao.value = StatusConexaoEsp32.CONECTADO
                     }
+                    registrarLogPacote("[WS] Conectado ao BackSense 2.0 ($url)")
+                    val noFoco = normalizarAlvoNo(_configuracaoEsp32.value.topicoRuido)
+                    if (noFoco != "GLOBAL") {
+                        val cmd = JSONObject().put("cmd", "select_node").put("node_id", noFoco).toString()
+                        webSocket.send(cmd)
+                    }
+                    buscarAlertasHistoricosServidor()
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    processarPacoteRecebidoEsp32(text)
+                    if (!_estaMonitorando.value || _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) return
+                    val cfgAtual = _configuracaoEsp32.value
+                    val parsed = parseBackSenseSnapshot(
+                        text,
+                        cfgAtual.topicoRuido,
+                        cfgAtual.ganhoCalibracaoMicrofoneDb
+                    ) ?: return
+
+                    if (parsed.temNoOnline) {
+                        processarNovaAmostraRuido(
+                            valorDecibeis = parsed.dbMedido,
+                            telemetria = parsed.telemetria,
+                            forcarPontoGrafico = false
+                        )
+                    } else {
+                        _leituraRuido.update {
+                            it.copy(backSense = parsed.telemetria, ultimaAtualizacao = System.currentTimeMillis())
+                        }
+                    }
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE && !_configuracaoEsp32.value.modoSimuladoAtivo) {
+                        _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
+                        agendarReconexao()
+                    }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    registrarLogPacote("[ESP32-MQTT] Aguardando módulo físico do ESP-32. Simulação ativa.")
+                    if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE && !_configuracaoEsp32.value.modoSimuladoAtivo) {
+                        _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
+                        registrarLogPacote("[WS] Sem resposta de ${cfg.hostLimpo()}:${cfg.portaBroker} (${t.javaClass.simpleName}). Tentando novamente em 3s...")
+                        agendarReconexao()
+                    }
                 }
             })
         } catch (e: Exception) {
-            registrarLogPacote("[ESP32] Comunicação local em execução: ${e.message}")
+            _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
+            registrarLogPacote("[WS] Erro ao abrir WebSocket: ${e.message}")
+            agendarReconexao()
         }
     }
 
-    /**
-     * Interpreta as mensagens JSON ou strings em decibéis enviadas pelo microfone do ESP-32.
-     */
-    private fun processarPacoteRecebidoEsp32(dadosBrutos: String) {
-        try {
-            registrarLogPacote("[ESP32 RX] $dadosBrutos")
-            val json = JSONObject(dadosBrutos)
-            if (json.has("db")) {
-                val db = json.getDouble("db").toFloat()
-                processarNovaAmostraRuido(db)
-            }
-        } catch (_: Exception) {
-            val valorFloat = dadosBrutos.trim().toFloatOrNull()
-            if (valorFloat != null) {
-                processarNovaAmostraRuido(valorFloat)
+    private fun buscarAlertasHistoricosServidor() {
+        val url = _configuracaoEsp32.value.endpointReportsUrl("daily")
+        escopoCorrotina.launch(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder().url(url).build()
+                clienteHttpCurto.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string() ?: return@use
+                        val importados = parseBackSenseReportsAlerts(body)
+                        if (importados.isNotEmpty()) {
+                            _alertas.update { atuais ->
+                                val idsExistentes = atuais.map { it.identificador }.toHashSet()
+                                val novos = importados.filter { !idsExistentes.contains(it.identificador) }
+                                (atuais + novos).take(40)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    /**
-     * Aplica um ajuste fino de ganho em decibéis para calibração do microfone.
-     */
-    fun enviarComandoCalibracao(offsetDb: Float) {
-        _configuracaoEsp32.update { it.copy(ganhoCalibracaoMicrofoneDb = offsetDb) }
-        registrarLogPacote("[ESP32 TX] Calibração de sensibilidade aplicada: ${offsetDb} dB")
-    }
-
-    /**
-     * Marca um alerta como reconhecido pelo operador.
-     */
     fun reconhecerAlerta(idAlerta: String) {
         _alertas.update { lista ->
             lista.map { if (it.identificador == idAlerta) it.copy(estaReconhecido = true) else it }
         }
     }
 
-    /**
-     * Limpa o histórico de alertas.
-     */
     fun limparTodosAlertas() {
         _alertas.value = emptyList()
     }
 
-    /**
-     * Dispara um alerta de teste sonoro de 89.2 dB para validação do usuário.
-     */
     fun dispararAlertaTesteRuido() {
         assistenteNotificacao.dispararNotificacao(
             titulo = "Teste: Pico de Ruído Crítico!",
-            mensagem = "Alerta de teste acústico: 89.2 dB(A) detectado pelo microfone do ESP-32.",
+            mensagem = "Alerta de teste acústico: 89.2 dB(A) (NR-15 BackSense 2.0).",
             ehCritico = true,
             vibrar = true
         )
@@ -421,16 +734,10 @@ class NoiseRepository(
         _alertas.update { listOf(alerta) + it }
     }
 
-    /**
-     * Registra uma linha no histórico de pacotes.
-     */
     private fun registrarLogPacote(mensagem: String) {
         _registrosPacotes.update { (listOf(mensagem) + it).take(50) }
     }
 
-    /**
-     * Limpa a caixa de logs de pacotes.
-     */
     fun limparLogs() {
         _registrosPacotes.value = emptyList()
     }

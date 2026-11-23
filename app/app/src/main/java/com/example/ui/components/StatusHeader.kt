@@ -63,7 +63,7 @@ fun StatusHeader(
     }
 
     val rotuloStatus = when (connectionStatus) {
-        StatusConexaoEsp32.CONECTADO -> "ESP-32 CONECTADO"
+        StatusConexaoEsp32.CONECTADO -> "BACKSENSE ONLINE"
         StatusConexaoEsp32.CONECTANDO -> "CONECTANDO..."
         StatusConexaoEsp32.MODO_OFFLINE -> "MODO OFFLINE"
         StatusConexaoEsp32.DESCONECTADO -> "DESCONECTADO"
@@ -84,7 +84,7 @@ fun StatusHeader(
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "RUÍDO ESP-32",
+                        text = "BACKSENSE 2.0",
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Black,
                         color = CyanNeon,
