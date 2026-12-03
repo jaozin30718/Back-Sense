@@ -1,6 +1,7 @@
 //! Motor DSP server-side em Rust:
 //! - Beamformer direcional Delay-and-Sum (DAS) com interpolação cúbica Catmull-Rom
 //! - Filtros Biquad paramétricos (HPF, LPF, Notches 60/120 Hz) em f64 Direct Form II Transposed
+//! - Dereverberação WPE (Weighted Prediction Error) online em sub-bandas STFT
 //! - Noise Gate suave com histerese
 //! - AGC (Controle Automático de Ganho) + Ganho Master + Soft Limiter (tanh)
 //! - Analisador de espectro FFT em tempo real
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+use crate::dereverb::WpeDereverbChannel;
 use crate::spectral::{NoiseProfile, SpectralDenoiserChannel};
 use crate::tdoa::{arrival_times_for_angle, DoaAlgorithm};
 
@@ -47,6 +49,8 @@ pub struct DspConfig {
     pub spectral_adaptive: bool,
     pub spectral_strength_pct: f64,
     pub spectral_floor_db: f64,
+    pub dereverb_enabled: bool,
+    pub dereverb_strength_pct: f64,
     pub noise_gate_enabled: bool,
     pub noise_gate_threshold_db: f64,
     pub agc_enabled: bool,
@@ -73,6 +77,8 @@ impl Default for DspConfig {
             spectral_adaptive: false,
             spectral_strength_pct: 75.0,
             spectral_floor_db: -22.0,
+            dereverb_enabled: false,
+            dereverb_strength_pct: 100.0,
             noise_gate_enabled: false,
             noise_gate_threshold_db: -48.0,
             agc_enabled: true,
@@ -104,6 +110,8 @@ impl DspConfig {
             clamp_finite(self.spectral_strength_pct, def.spectral_strength_pct, 0.0, 100.0);
         self.spectral_floor_db =
             clamp_finite(self.spectral_floor_db, def.spectral_floor_db, -48.0, -3.0);
+        self.dereverb_strength_pct =
+            clamp_finite(self.dereverb_strength_pct, def.dereverb_strength_pct, 0.0, 100.0);
         self.noise_gate_threshold_db = clamp_finite(
             self.noise_gate_threshold_db,
             def.noise_gate_threshold_db,
@@ -564,6 +572,7 @@ pub struct AudioDspEngine {
     sample_rate: u32,
     beamformer: DelayAndSumBeamformer,
     lanes: [DspLane; 2],
+    dereverb_lanes: [WpeDereverbChannel; 2],
     spectral_lanes: [SpectralDenoiserChannel; 2],
     noise_profile: NoiseProfile,
     last_beam_angle: f64,
@@ -579,6 +588,7 @@ impl AudioDspEngine {
             sample_rate: 0,
             beamformer: DelayAndSumBeamformer::new(),
             lanes: [DspLane::new(), DspLane::new()],
+            dereverb_lanes: [WpeDereverbChannel::new(), WpeDereverbChannel::new()],
             spectral_lanes: [SpectralDenoiserChannel::new(), SpectralDenoiserChannel::new()],
             noise_profile: NoiseProfile::new(sr),
             last_beam_angle: cfg.beamformer_angle_deg,
@@ -609,6 +619,7 @@ impl AudioDspEngine {
         let sr = sample_rate.max(8000);
         let mode_changed = cfg.listen_mode != self.cfg.listen_mode;
         let sr_changed = sr != self.sample_rate;
+        let dereverb_toggled = cfg.dereverb_enabled != self.cfg.dereverb_enabled;
         let filter_changed = sr_changed
             || (cfg.hpf_hz - self.cfg.hpf_hz).abs() > 0.1
             || (cfg.lpf_hz - self.cfg.lpf_hz).abs() > 0.1;
@@ -630,6 +641,11 @@ impl AudioDspEngine {
             }
             for sp in &mut self.spectral_lanes {
                 sp.reset();
+            }
+        }
+        if mode_changed || sr_changed || dereverb_toggled {
+            for dr in &mut self.dereverb_lanes {
+                dr.reset();
             }
         }
     }
@@ -679,6 +695,15 @@ impl AudioDspEngine {
             self.buf_l.push(self.lanes[0].process_eq(raw_l, &self.cfg));
             if is_stereo {
                 self.buf_r.push(self.lanes[1].process_eq(s2, &self.cfg));
+            }
+        }
+
+        // 1b. Dereverberação WPE online (cauda tardia > 16 ms)
+        if self.cfg.dereverb_enabled {
+            self.dereverb_lanes[0].process_block(&mut self.buf_l, self.cfg.dereverb_strength_pct);
+            if is_stereo {
+                self.dereverb_lanes[1]
+                    .process_block(&mut self.buf_r, self.cfg.dereverb_strength_pct);
             }
         }
 

@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::fs;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -15,7 +16,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
 use crate::room::{normalize_node_id, signed_angle_diff_deg, RoomConfig};
-use crate::tdoa::arrival_times_for_angle;
+use crate::tdoa::{arrival_times_for_pcb_vec, ArrayMount};
 
 pub const DET3_MAGIC: [u8; 4] = *b"DET3";
 pub const DET3_HEADER_SIZE: usize = 14;
@@ -29,6 +30,9 @@ pub const BSST_MAGIC: [u8; 4] = *b"BSST";
 pub const BSST_PACKET_SIZE: usize = 12;
 pub const BSCM_MAGIC: [u8; 4] = *b"BSCM";
 pub const BSCM_PACKET_SIZE: usize = 12;
+pub const BSSR_MAGIC: [u8; 4] = *b"BSSR";
+pub const BSSR_PACKET_SIZE: usize = 10;
+pub const BSSR_DISCOVERY_PORT: u16 = 5008;
 /// Formato legado AuraSpartial `<BIQQHH`: node(1) + frame(4) + ts0(8) + ts1(8) + n(2) + sr(2) = 25 bytes
 pub const LEGACY_HEADER_SIZE: usize = 25;
 
@@ -426,6 +430,74 @@ pub fn build_bscm_bytes(
     out[7] = if propagate_p2p { 0x01 } else { 0x00 };
     out[8..12].copy_from_slice(&cmd_seq.to_le_bytes());
     out
+}
+
+/// Serializa beacon de descoberta automática do servidor `BSSR` (10 bytes):
+/// `BSSR` + `udp_port` (u16 LE) + `mqtt_port` (u16 LE) + `web_port` (u16 LE).
+pub fn build_bssr_bytes(udp_port: u16, mqtt_port: u16, web_port: u16) -> [u8; BSSR_PACKET_SIZE] {
+    let mut out = [0u8; BSSR_PACKET_SIZE];
+    out[0..4].copy_from_slice(&BSSR_MAGIC);
+    out[4..6].copy_from_slice(&udp_port.to_le_bytes());
+    out[6..8].copy_from_slice(&mqtt_port.to_le_bytes());
+    out[8..10].copy_from_slice(&web_port.to_le_bytes());
+    out
+}
+
+/// Detecta o endereço IPv4 local ativo da interface de rede padrão da máquina (sem abrir tráfego real).
+pub fn detect_lan_ipv4() -> Option<Ipv4Addr> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    for probe in ["1.1.1.1:80", "192.168.0.1:80", "10.0.0.1:80"] {
+        if sock.connect(probe).is_ok() {
+            if let Ok(local) = sock.local_addr() {
+                if let IpAddr::V4(ip) = local.ip() {
+                    if !ip.is_loopback() && !ip.is_unspecified() {
+                        return Some(ip);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Anuncia periodicamente a presença e as portas do servidor BackSense em UDP broadcast `:5008`,
+/// permitindo que os nós ESP32-S3 atualizem automaticamente o IP alvo em qualquer notebook/rede.
+pub async fn run_server_beacon(
+    udp_port: u16,
+    mqtt_port: u16,
+    web_port: u16,
+    stop: Arc<AtomicBool>,
+) {
+    let socket = match UdpSocket::bind("0.0.0.0:0").await {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[Beacon BSSR] Falha ao abrir socket UDP de descoberta: {}", e);
+            return;
+        }
+    };
+    let _ = socket.set_broadcast(true);
+    let pkt = build_bssr_bytes(udp_port, mqtt_port, web_port);
+
+    while !stop.load(Ordering::Relaxed) {
+        let global_bcast = SocketAddr::from((Ipv4Addr::BROADCAST, BSSR_DISCOVERY_PORT));
+        let _ = socket.send_to(&pkt, global_bcast).await;
+
+        if let Some(ip) = detect_lan_ipv4() {
+            let o = ip.octets();
+            let sub_bcast = Ipv4Addr::new(o[0], o[1], o[2], 255);
+            if sub_bcast != Ipv4Addr::BROADCAST {
+                let target = SocketAddr::from((sub_bcast, BSSR_DISCOVERY_PORT));
+                let _ = socket.send_to(&pkt, target).await;
+            }
+        }
+
+        for _ in 0..10 {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
 }
 
 /// Detecção automática de datagrama UDP (`BSST`, `FEC4`, `DET5`, `DET4`, `DET3` ou legado `AuraSpartial`).
@@ -854,9 +926,12 @@ impl SequenceTracker {
     fn note_arrival_timing(&mut self, now: Instant) {
         if let Some(prev_t) = self.last_arrival {
             let dt_ms = now.duration_since(prev_t).as_secs_f64() * 1000.0;
-            let diff = (dt_ms - self.avg_interval_ms).abs();
-            self.jitter_ms += (diff - self.jitter_ms) / 16.0;
-            self.avg_interval_ms = 0.9 * self.avg_interval_ms + 0.1 * dt_ms.min(100.0);
+            // Intervalos longos (> 200 ms) refletem pausa/retomada de stream, não jitter de rede
+            if dt_ms <= 200.0 {
+                let diff = (dt_ms - self.avg_interval_ms).abs();
+                self.jitter_ms += (diff - self.jitter_ms) / 16.0;
+                self.avg_interval_ms = 0.9 * self.avg_interval_ms + 0.1 * dt_ms;
+            }
         }
         self.last_arrival = Some(now);
         self.packets_rx += 1;
@@ -970,13 +1045,19 @@ impl SequenceTracker {
             )
         });
         let bit = 1u8 << idx;
-        if (slot.audio_mask & bit) == 0 && slot.num_samples == pkt.m1.len() {
+        if slot.num_samples == pkt.m1.len() {
             if let Some(raw) = raw_adpcm {
-                if slot.audio_mask == 0 {
+                if slot.inner_proto != 1 || slot.xor_audio.len() != raw.len() {
+                    if slot.inner_proto != 1 && (slot.audio_mask != 0 || slot.fec_payload.is_some()) {
+                        slot.audio_mask = 0;
+                        slot.recovered = false;
+                        slot.fec_payload = None;
+                    }
                     slot.inner_proto = 1;
+                    slot.xor_audio.clear();
                     slot.xor_audio.resize(raw.len(), 0);
                 }
-                if slot.inner_proto == 1 && slot.xor_audio.len() == raw.len() {
+                if (slot.audio_mask & bit) == 0 && slot.xor_audio.len() == raw.len() {
                     for i in 0..raw.len() {
                         slot.xor_audio[i] ^= raw[i];
                     }
@@ -986,11 +1067,24 @@ impl SequenceTracker {
                     return self.try_recover_fec_group(base_seq64);
                 }
             } else {
-                xor_interleaved_pcm(&mut slot.xor_audio, &pkt.m1, &pkt.m2, &pkt.m3);
-                slot.audio_mask |= bit;
-                slot.sample_rate = pkt.sample_rate;
-                slot.protocol = pkt.protocol;
-                return self.try_recover_fec_group(base_seq64);
+                let pcm_bytes = pkt.m1.len() * 6;
+                if slot.inner_proto != 0 || slot.xor_audio.len() != pcm_bytes {
+                    if slot.inner_proto != 0 && (slot.audio_mask != 0 || slot.fec_payload.is_some()) {
+                        slot.audio_mask = 0;
+                        slot.recovered = false;
+                        slot.fec_payload = None;
+                    }
+                    slot.inner_proto = 0;
+                    slot.xor_audio.clear();
+                    slot.xor_audio.resize(pcm_bytes, 0);
+                }
+                if (slot.audio_mask & bit) == 0 {
+                    xor_interleaved_pcm(&mut slot.xor_audio, &pkt.m1, &pkt.m2, &pkt.m3);
+                    slot.audio_mask |= bit;
+                    slot.sample_rate = pkt.sample_rate;
+                    slot.protocol = pkt.protocol;
+                    return self.try_recover_fec_group(base_seq64);
+                }
             }
         }
         None
@@ -1233,6 +1327,17 @@ impl SequenceTracker {
                         fec.group_len,
                     )
                 });
+                if (slot.audio_mask != 0 && slot.inner_proto != fec.inner_proto)
+                    || slot.num_samples != fec.num_samples
+                {
+                    slot.audio_mask = 0;
+                    slot.recovered = false;
+                    slot.xor_audio.clear();
+                    slot.xor_audio.resize(fec.xor_payload.len(), 0);
+                } else if slot.audio_mask == 0 {
+                    slot.xor_audio.clear();
+                    slot.xor_audio.resize(fec.xor_payload.len(), 0);
+                }
                 slot.group_len = fec.group_len;
                 slot.sample_rate = fec.sample_rate;
                 slot.num_samples = fec.num_samples;
@@ -1341,6 +1446,7 @@ impl Default for SourceConfig {
 }
 
 /// Lista portas seriais Linux `/dev/ttyACM*` e `/dev/ttyUSB*`.
+#[cfg(unix)]
 pub fn list_serial_ports() -> Vec<String> {
     let mut ports = Vec::new();
     if let Ok(entries) = fs::read_dir("/dev") {
@@ -1354,6 +1460,11 @@ pub fn list_serial_ports() -> Vec<String> {
     }
     ports.sort();
     ports
+}
+
+#[cfg(not(unix))]
+pub fn list_serial_ports() -> Vec<String> {
+    Vec::new()
 }
 
 /// Servidor UDP Multi-Protocolo (`DET4` + `FEC4` + `DET3` + `AuraSpartial 25B`) com canal de NACK seletivo.
@@ -1373,16 +1484,19 @@ pub async fn run_udp_source(
         }
     };
 
-    let fd = socket.as_raw_fd();
-    let rcvbuf: libc::c_int = 1_048_576;
-    unsafe {
-        libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_RCVBUF,
-            &rcvbuf as *const _ as *const libc::c_void,
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        );
+    #[cfg(unix)]
+    {
+        let fd = socket.as_raw_fd();
+        let rcvbuf: libc::c_int = 1_048_576;
+        unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                &rcvbuf as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
     }
 
     println!(
@@ -1450,6 +1564,7 @@ pub async fn run_ptp_server(port: u16, stop: Arc<AtomicBool>) {
     }
 }
 
+#[cfg(unix)]
 fn baud_to_speed(baud: u32) -> libc::speed_t {
     match baud {
         115200 => libc::B115200,
@@ -1459,7 +1574,9 @@ fn baud_to_speed(baud: u32) -> libc::speed_t {
     }
 }
 
+#[cfg(unix)]
 struct SerialFd(libc::c_int);
+#[cfg(unix)]
 impl Drop for SerialFd {
     fn drop(&mut self) {
         if self.0 >= 0 {
@@ -1472,6 +1589,7 @@ impl Drop for SerialFd {
     }
 }
 
+#[cfg(unix)]
 fn read_exact_poll(fd: libc::c_int, out: &mut [u8], stop: &AtomicBool) -> bool {
     let mut read_total = 0usize;
     while read_total < out.len() {
@@ -1502,6 +1620,7 @@ fn read_exact_poll(fd: libc::c_int, out: &mut [u8], stop: &AtomicBool) -> bool {
     true
 }
 
+#[cfg(unix)]
 pub fn run_serial_source_blocking(
     device: String,
     baud: u32,
@@ -1608,6 +1727,19 @@ pub fn run_serial_source_blocking(
     println!("[Serial] Leitor encerrado.");
 }
 
+#[cfg(not(unix))]
+pub fn run_serial_source_blocking(
+    _device: String,
+    _baud: u32,
+    _node_id: String,
+    _tx: mpsc::Sender<InboundDatagram>,
+    _stop: Arc<AtomicBool>,
+) {
+    eprintln!(
+        "[Serial] Leitura USB Serial disponível apenas em Linux; utilize modo UDP/Wi-Fi ou Simulador."
+    );
+}
+
 struct FastRng(u64);
 impl FastRng {
     fn next_uniform(&mut self) -> f64 {
@@ -1677,12 +1809,22 @@ pub async fn run_simulator_source(
         for (node_id, placement) in &room.nodes {
             let dx = sx - placement.x;
             let dy = sy - placement.y;
-            let dist = dx.hypot(dy).max(0.25);
+            let dz = room.warehouse.source_z - placement.z;
+            let dist_xy = dx.hypot(dy);
+            let dist_3d = (dist_xy * dist_xy + dz * dz).sqrt().max(0.25);
             let world_deg = dx.atan2(-dy).to_degrees();
             let local_deg = signed_angle_diff_deg(world_deg, placement.direction);
-            let mic_delays = arrival_times_for_angle(local_deg);
-            let prop_delay = dist / 343.0;
-            let dist_gain = (1.0 / (0.6 + 0.45 * dist)).clamp(0.20, 1.0);
+            let horiz_cos = dist_xy / dist_3d;
+            let lr = local_deg.to_radians();
+            let s_right = horiz_cos * lr.sin();
+            let s_fwd = horiz_cos * lr.cos();
+            let s_up = dz / dist_3d;
+            let mic_delays = match placement.mount {
+                ArrayMount::Horizontal => arrival_times_for_pcb_vec(s_right, s_fwd),
+                ArrayMount::Vertical => arrival_times_for_pcb_vec(s_right, s_up),
+            };
+            let prop_delay = dist_3d / 343.0;
+            let dist_gain = (1.0 / (0.6 + 0.45 * dist_3d)).clamp(0.20, 1.0);
             let sig_amp = base_amp * dist_gain;
 
             let mut m1 = Vec::with_capacity(N);
@@ -2246,6 +2388,65 @@ mod tests {
         assert_eq!(bscm_b[5], RemoteOpcode::SetGainDb as u8);
         assert_eq!(bscm_b[6] as i8, 12);
         assert_eq!(bscm_b[7], 0x00);
+    }
+
+    #[test]
+    fn test_pause_resume_does_not_spike_jitter_and_fec_codec_switch_safe() {
+        let mk_pcm = |seq: u32| AudioPacket {
+            node_id: "Nó A".into(),
+            seq,
+            sample_rate: 32000,
+            m1: vec![100_i16; 240],
+            m2: vec![200_i16; 240],
+            m3: vec![300_i16; 240],
+            source: "192.168.0.50".into(),
+            protocol: "DET4",
+            is_plc: false,
+        };
+        let mut tracker = SequenceTracker::new();
+        let t0 = Instant::now();
+        tracker.push(mk_pcm(1), t0);
+        tracker.push(mk_pcm(2), t0 + Duration::from_millis(8));
+        // Pausa de 10 segundos antes da retomada no pacote 3
+        tracker.push(mk_pcm(3), t0 + Duration::from_secs(10));
+        let st = tracker.stats(t0 + Duration::from_secs(10));
+        assert!(
+            st.jitter_ms < 5.0,
+            "Retomada após pausa não deve causar pico de jitter, obteve {:.2} ms",
+            st.jitter_ms
+        );
+
+        // Mistura DET5 + DET4 no mesmo grupo 4..7 após troca de codec: não deve tentar decodificar XOR corrompido
+        let adp_raw = vec![0xAB_u8; 369];
+        let _ = tracker.push_frame(
+            InboundFrame::Adpcm {
+                pkt: AudioPacket {
+                    protocol: "DET5",
+                    ..mk_pcm(4)
+                },
+                raw_payload: adp_raw,
+            },
+            t0 + Duration::from_secs(10) + Duration::from_millis(8),
+        );
+        // Troca abrupta para DET4 dentro do mesmo grupo
+        let _ = tracker.push_frame(
+            InboundFrame::Audio(mk_pcm(5)),
+            t0 + Duration::from_secs(10) + Duration::from_millis(16),
+        );
+        let slot = tracker.fec_groups.get(&4).expect("slot do grupo 4");
+        assert_eq!(slot.inner_proto, 0);
+        assert_eq!(slot.xor_audio.len(), 240 * 6);
+        assert_eq!(slot.audio_mask, 1 << 1);
+    }
+
+    #[test]
+    fn test_bssr_server_beacon_encoding() {
+        let pkt = build_bssr_bytes(5005, 1883, 8080);
+        assert_eq!(pkt.len(), BSSR_PACKET_SIZE);
+        assert_eq!(&pkt[0..4], b"BSSR");
+        assert_eq!(u16::from_le_bytes([pkt[4], pkt[5]]), 5005);
+        assert_eq!(u16::from_le_bytes([pkt[6], pkt[7]]), 1883);
+        assert_eq!(u16::from_le_bytes([pkt[8], pkt[9]]), 8080);
     }
 }
 

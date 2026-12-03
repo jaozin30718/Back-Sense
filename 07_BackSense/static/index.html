@@ -156,17 +156,17 @@
 
           <div class="band-meters">
             <div class="band-row">
-              <span>Graves (20–250 Hz)</span>
+              <span>Graves (80–400 Hz)</span>
               <div class="band-track"><div class="band-fill low" id="bandLowFill"></div></div>
               <span class="band-val" id="bandLowVal">—</span>
             </div>
             <div class="band-row">
-              <span>Médios (250–2k Hz)</span>
+              <span>Médios (400–3k Hz)</span>
               <div class="band-track"><div class="band-fill mid" id="bandMidFill"></div></div>
               <span class="band-val" id="bandMidVal">—</span>
             </div>
             <div class="band-row">
-              <span>Agudos (2k–16k Hz)</span>
+              <span>Agudos (3k–10k Hz)</span>
               <div class="band-track"><div class="band-fill high" id="bandHighFill"></div></div>
               <span class="band-val" id="bandHighVal">—</span>
             </div>
@@ -578,6 +578,21 @@
                 <input type="range" id="spectralFloor" min="-36" max="-6" step="1" value="-22" />
               </div>
             </div>
+          </div>
+
+          <!-- Dereverberação WPE online -->
+          <div class="dsp-spectral">
+            <div class="spectral-top">
+              <label class="check-inline">
+                <input type="checkbox" id="dereverbEnabled" />
+                <strong>Dereverberação WPE (Weighted Prediction Error online)</strong>
+              </label>
+            </div>
+            <div class="dsp-head">
+              <span>Intensidade da Dereverberação</span>
+              <span id="dereverbStrengthLabel">100%</span>
+            </div>
+            <input type="range" id="dereverbStrength" min="0" max="100" step="1" value="100" />
           </div>
 
           <!-- Perfis de Áudio (JSON) -->

@@ -5,10 +5,10 @@
   const NODE_COLORS = ["#00e5ff", "#00e676", "#ff9100", "#d580ff", "#ffeb3b", "#ff5252"];
 
   let currentConfig = {
-    warehouse: { width: 4.0, height: 3.0, obstacles: [], walls: [] },
+    warehouse: { width: 4.0, height: 3.0, source_z: 1.4, obstacles: [], walls: [] },
     nodes: {
-      "Nó A": { x: 0.3, y: 0.3, mode: "360", direction: 0 },
-      "Nó B": { x: 3.7, y: 2.7, mode: "360", direction: 0 },
+      "Nó A": { x: 0.3, y: 0.3, z: 1.4, mount: "horizontal", mode: "360", direction: 0 },
+      "Nó B": { x: 3.7, y: 2.7, z: 1.4, mount: "horizontal", mode: "360", direction: 0 },
     },
   };
   let undoStack = [];
@@ -80,8 +80,10 @@
 
   function updateUI() {
     const wh = currentConfig.warehouse;
+    if (wh.source_z === undefined) wh.source_z = 1.4;
     $("room-width").value = wh.width;
     $("room-height").value = wh.height;
+    $("room-source-z").value = Number(wh.source_z).toFixed(2);
 
     const nodesBox = $("nodes-coords-list");
     nodesBox.innerHTML = "";
@@ -89,6 +91,8 @@
     entries.forEach(([nid, pos], idx) => {
       const col = colorForNode(nid, idx);
       if (!pos.mode) pos.mode = "360";
+      if (!pos.mount) pos.mount = "horizontal";
+      if (pos.z === undefined) pos.z = 1.4;
       if (pos.direction === undefined) pos.direction = 0;
 
       const card = document.createElement("div");
@@ -99,7 +103,7 @@
           <strong style="color:${col};">${escapeHtml(nid)}</strong>
           ${entries.length > 1 ? `<button class="rec-del" data-rm="${escapeHtml(nid)}" title="Remover nó">✕</button>` : ""}
         </div>
-        <div class="two-col" style="margin-bottom:6px;">
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:6px;">
           <div>
             <span class="hint-sm">X (m)</span>
             <input type="number" step="0.1" min="0" max="${wh.width}" value="${pos.x.toFixed(2)}" data-x="${escapeHtml(nid)}" class="input-ctrl" />
@@ -108,12 +112,23 @@
             <span class="hint-sm">Y (m)</span>
             <input type="number" step="0.1" min="0" max="${wh.height}" value="${pos.y.toFixed(2)}" data-y="${escapeHtml(nid)}" class="input-ctrl" />
           </div>
+          <div>
+            <span class="hint-sm">Altura Z (m)</span>
+            <input type="number" step="0.1" min="0" max="50" value="${Number(pos.z).toFixed(2)}" data-z="${escapeHtml(nid)}" class="input-ctrl" />
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;">
+          <span>Montagem PCB:</span>
+          <select data-mount="${escapeHtml(nid)}" class="input-ctrl compact-select" title="Em pé na vertical aponta o cone de frente para Orientação Frente e reconstrói altura 3D">
+            <option value="horizontal" ${pos.mount === "horizontal" ? "selected" : ""}>Horizontal (Deitada)</option>
+            <option value="vertical" ${pos.mount === "vertical" ? "selected" : ""}>Vertical (Em pé)</option>
+          </select>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;">
           <span>Modo Captação:</span>
           <select data-mode="${escapeHtml(nid)}" class="input-ctrl compact-select">
-            <option value="360" ${pos.mode === "360" ? "selected" : ""}>360° (3 Mics)</option>
-            <option value="180" ${pos.mode === "180" ? "selected" : ""}>180° (2 Mics)</option>
+            <option value="360" ${pos.mode === "360" ? "selected" : ""}>360° (Todas as direções)</option>
+            <option value="180" ${pos.mode === "180" ? "selected" : ""}>180° (Apenas Frente ±90°)</option>
           </select>
         </div>
         <div>
@@ -141,6 +156,14 @@
       });
       card.querySelector("[data-y]").addEventListener("change", (e) => {
         pos.y = Math.max(0, Math.min(wh.height, Number(e.target.value) || 0));
+        drawMap();
+      });
+      card.querySelector("[data-z]").addEventListener("change", (e) => {
+        pos.z = Math.max(0, Math.min(50, Number(e.target.value) || 0));
+        drawMap();
+      });
+      card.querySelector("[data-mount]").addEventListener("change", (e) => {
+        pos.mount = e.target.value === "vertical" ? "vertical" : "horizontal";
         drawMap();
       });
       card.querySelector("[data-mode]").addEventListener("change", (e) => {
@@ -314,7 +337,7 @@
 
       ctx.save();
       ctx.beginPath();
-      if (pos.mode === "180") {
+      if (pos.mode === "180" || pos.mount === "vertical") {
         ctx.moveTo(p.x, p.y);
         ctx.arc(p.x, p.y, 34, dirRad - Math.PI / 2, dirRad + Math.PI / 2);
         ctx.closePath();
@@ -326,6 +349,18 @@
       ctx.strokeStyle = col;
       ctx.lineWidth = 1.3;
       ctx.stroke();
+
+      // Barra perpendicular à frente quando a placa está em pé na vertical
+      if (pos.mount === "vertical") {
+        const pxVec = -Math.sin(dirRad);
+        const pyVec = Math.cos(dirRad);
+        ctx.beginPath();
+        ctx.moveTo(p.x - 12 * pxVec, p.y - 12 * pyVec);
+        ctx.lineTo(p.x + 12 * pxVec, p.y + 12 * pyVec);
+        ctx.strokeStyle = "#f8fafc";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
 
       // Seta indicando frente do nó (0° local)
       ctx.beginPath();
@@ -348,7 +383,9 @@
       ctx.fillStyle = "#f8fafc";
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
-      ctx.fillText(nid, p.x, p.y - 13);
+      const zTag = Number(pos.z ?? 1.4).toFixed(1);
+      const mTag = pos.mount === "vertical" ? "V" : "H";
+      ctx.fillText(`${nid} (${zTag}m ${mTag})`, p.x, p.y - 13);
     });
   }
 
@@ -371,7 +408,8 @@
       const res = await fetch("/api/room");
       if (res.ok) {
         currentConfig = await res.json();
-        if (!currentConfig.warehouse) currentConfig.warehouse = { width: 4, height: 3, obstacles: [], walls: [] };
+        if (!currentConfig.warehouse) currentConfig.warehouse = { width: 4, height: 3, source_z: 1.4, obstacles: [], walls: [] };
+        if (currentConfig.warehouse.source_z === undefined) currentConfig.warehouse.source_z = 1.4;
         if (!currentConfig.warehouse.obstacles) currentConfig.warehouse.obstacles = [];
         if (!currentConfig.warehouse.walls) currentConfig.warehouse.walls = [];
         if (!currentConfig.nodes) currentConfig.nodes = {};
@@ -418,12 +456,15 @@
     const onDimChange = () => {
       currentConfig.warehouse.width = Math.max(1, Math.min(150, Number($("room-width").value) || 4));
       currentConfig.warehouse.height = Math.max(1, Math.min(150, Number($("room-height").value) || 3));
+      const sz = Number($("room-source-z").value);
+      currentConfig.warehouse.source_z = Number.isFinite(sz) ? Math.max(0, Math.min(50, sz)) : 1.4;
       resizeCanvas();
       updateUI();
       drawMap();
     };
     $("room-width").addEventListener("change", onDimChange);
     $("room-height").addEventListener("change", onDimChange);
+    $("room-source-z").addEventListener("change", onDimChange);
 
     $("btn-add-node").addEventListener("click", () => {
       pushUndo();
@@ -439,6 +480,8 @@
       currentConfig.nodes[nextName] = {
         x: Number((currentConfig.warehouse.width * 0.5).toFixed(2)),
         y: Number((currentConfig.warehouse.height * 0.5).toFixed(2)),
+        z: 1.4,
+        mount: "horizontal",
         mode: "360",
         direction: 0,
       };

@@ -1,5 +1,6 @@
 //! Geometria do galpão 2D (`room_config.json`), posicionamento de nós e triangulação acústica cruzada.
 
+use crate::tdoa::ArrayMount;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -55,6 +56,8 @@ pub struct WarehouseConfig {
     pub width: f64,
     #[serde(default = "default_height")]
     pub height: f64,
+    #[serde(default = "default_source_z")]
+    pub source_z: f64,
     #[serde(default, deserialize_with = "deserialize_obstacles")]
     pub obstacles: Vec<Obstacle>,
     #[serde(default)]
@@ -69,11 +72,16 @@ fn default_height() -> f64 {
     3.0
 }
 
+fn default_source_z() -> f64 {
+    1.4
+}
+
 impl Default for WarehouseConfig {
     fn default() -> Self {
         Self {
             width: 4.0,
             height: 3.0,
+            source_z: default_source_z(),
             obstacles: Vec::new(),
             walls: Vec::new(),
         }
@@ -84,10 +92,18 @@ impl Default for WarehouseConfig {
 pub struct NodePlacement {
     pub x: f64,
     pub y: f64,
+    #[serde(default = "default_node_z")]
+    pub z: f64,
+    #[serde(default)]
+    pub mount: ArrayMount,
     #[serde(default = "default_mode")]
     pub mode: String,
     #[serde(default)]
     pub direction: f64,
+}
+
+fn default_node_z() -> f64 {
+    1.4
 }
 
 fn default_mode() -> String {
@@ -110,6 +126,8 @@ impl Default for RoomConfig {
             NodePlacement {
                 x: 3.2,
                 y: 0.45,
+                z: default_node_z(),
+                mount: ArrayMount::Horizontal,
                 mode: "180".to_string(),
                 direction: 180.0,
             },
@@ -119,6 +137,8 @@ impl Default for RoomConfig {
             NodePlacement {
                 x: 0.8,
                 y: 0.45,
+                z: default_node_z(),
+                mount: ArrayMount::Horizontal,
                 mode: "180".to_string(),
                 direction: 180.0,
             },
@@ -175,6 +195,7 @@ impl RoomConfig {
         };
         self.warehouse.width = clamp_fin(self.warehouse.width, 4.0, 0.5, 200.0);
         self.warehouse.height = clamp_fin(self.warehouse.height, 3.0, 0.5, 200.0);
+        self.warehouse.source_z = clamp_fin(self.warehouse.source_z, default_source_z(), 0.0, 50.0);
         let w = self.warehouse.width;
         let h = self.warehouse.height;
 
@@ -218,6 +239,7 @@ impl RoomConfig {
             let nk = normalize_node_id(&k);
             p.x = clamp_fin(p.x, w * 0.5, 0.0, w);
             p.y = clamp_fin(p.y, h * 0.5, 0.0, h);
+            p.z = clamp_fin(p.z, default_node_z(), 0.0, 50.0);
             p.direction = clamp_fin(p.direction, 0.0, -360.0, 360.0).rem_euclid(360.0);
             p.mode = if p.mode == "180" {
                 "180".to_string()
@@ -268,6 +290,8 @@ pub struct ActiveNodeRay {
     pub node_id: String,
     pub x: f64,
     pub y: f64,
+    pub z: f64,
+    pub mount: ArrayMount,
     pub world_deg: f64,
     pub local_deg: f64,
     pub mode: String,
@@ -362,9 +386,25 @@ fn triangulate_collinear_with_ild(
         return None;
     }
 
-    // L_A - L_B = 20*log10(d_B / d_A) -> r = d_A / d_B = 10^((L_B - L_A)/20)
-    let ratio = 10.0_f64.powf(((b.spl_db - a.spl_db) / 20.0).clamp(-0.82, 0.82));
-    let t = (ratio / (1.0 + ratio)).clamp(0.13, 0.87);
+    // L_A - L_B = 20*log10(d_B_3D / d_A_3D) considerando diferenças de altura entre os nós e a fonte
+    let target_ild = (a.spl_db - b.spl_db).clamp(-16.0, 16.0);
+    let dz_a = a.z - wh.source_z;
+    let dz_b = b.z - wh.source_z;
+    let mut best_t = 0.5_f64;
+    let mut best_err = f64::INFINITY;
+    const STEPS: usize = 120;
+    for step in 0..=STEPS {
+        let cand_t = 0.05 + (step as f64) * (0.90 / (STEPS as f64));
+        let da_3d = (cand_t * dab).hypot(dz_a).max(0.15);
+        let db_3d = ((1.0 - cand_t) * dab).hypot(dz_b).max(0.15);
+        let pred_ild = 20.0 * (db_3d / da_3d).log10();
+        let err = (pred_ild - target_ild).abs();
+        if err < best_err {
+            best_err = err;
+            best_t = cand_t;
+        }
+    }
+    let t = best_t;
 
     // Projeção transversal média para preservar leve deslocamento lateral se raios inclinados
     let nx = -uy;
@@ -381,7 +421,7 @@ fn triangulate_collinear_with_ild(
     Some((px, py, qual))
 }
 
-/// Refina cruzamentos em ângulo raso (`0,14 <= |sin| < 0,50`) ao longo da bissetriz usando `ILD` (`1/r`).
+/// Refina cruzamentos em ângulo raso (`0,14 <= |sin| < 0,50`) ao longo da bissetriz usando `ILD` (`1/r_3D`).
 fn refine_shallow_with_ild(
     a: &ActiveNodeRay,
     b: &ActiveNodeRay,
@@ -405,6 +445,8 @@ fn refine_shallow_with_ild(
     let uy = by / bnorm;
     let target_ild = (a.spl_db - b.spl_db).clamp(-16.0, 16.0);
     let ild_weight = ((0.50 - sin_cross) / 0.36).clamp(0.0, 1.0).powi(2);
+    let dz_a = a.z - wh.source_z;
+    let dz_b = b.z - wh.source_z;
 
     let mut best_x = x0;
     let mut best_y = y0;
@@ -413,9 +455,9 @@ fn refine_shallow_with_ild(
         let s = (step as f64) * 0.09; // ±1,44 m ao longo do corredor da bissetriz
         let cx = (x0 + s * ux).clamp(0.0, wh.width);
         let cy = (y0 + s * uy).clamp(0.0, wh.height);
-        let da = (cx - a.x).hypot(cy - a.y);
-        let db = (cx - b.x).hypot(cy - b.y);
-        if da < 0.15 || db < 0.15 {
+        let da_2d = (cx - a.x).hypot(cy - a.y);
+        let db_2d = (cx - b.x).hypot(cy - b.y);
+        if da_2d < 0.15 || db_2d < 0.15 {
             continue;
         }
         let az_a = (cx - a.x).atan2(-(cy - a.y)).to_degrees();
@@ -425,7 +467,9 @@ fn refine_shallow_with_ild(
         if ea > 10.0 || eb > 10.0 {
             continue;
         }
-        let pred_ild = 20.0 * (db / da).log10();
+        let da_3d = da_2d.hypot(dz_a).max(0.15);
+        let db_3d = db_2d.hypot(dz_b).max(0.15);
+        let pred_ild = 20.0 * (db_3d / da_3d).log10();
         let ild_err = (pred_ild - target_ild).abs();
         let ang_cost = (ea * ea + eb * eb) / 24.5;
         let cost = ang_cost + ild_weight * (ild_err * ild_err) / 2.0;
@@ -447,7 +491,7 @@ fn ray_polar_likelihood(ray: &ActiveNodeRay, x: f64, y: f64) -> f64 {
     }
     let world_az = dx.atan2(-dy).to_degrees();
     let local_az = signed_angle_diff_deg(world_az, ray.direction_deg);
-    let fov_w = if ray.mode == "180" && local_az.abs() > 95.0 {
+    let fov_w = if (ray.mode == "180" || ray.mount == ArrayMount::Vertical) && local_az.abs() > 95.0 {
         0.15
     } else {
         1.0
@@ -596,6 +640,127 @@ pub fn triangulate_rays(
     }
 }
 
+/// Raio de aceitação (m) de cruzamentos par-a-par em torno do máximo global de consenso SRP.
+const CONSENSUS_GATE_M: f64 = 0.60;
+/// Verossimilhança angular mínima normalizada para um nó "apoiar" o candidato.
+const CONSENSUS_MIN_LIKELIHOOD: f64 = 0.35;
+/// Verossimilhança neutra atribuída a nós sem visada direta (nem premia nem veta o candidato).
+const CONSENSUS_OCCLUDED_L: f64 = 0.25;
+
+struct ConsensusPoint {
+    x: f64,
+    y: f64,
+    conf: f64,
+    node_a: String,
+    node_b: String,
+}
+
+/// Busca global 2D nos lóbulos `srp_polar` de todos os nós ativos (3+ nós) para identificar
+/// o consenso espacial da fonte verdadeira e rejeitar interseções "fantasma" causadas por
+/// um nó travado em reflexão especular de parede ou obstáculo.
+fn global_srp_consensus(valid: &[&ActiveNodeRay], wh: &WarehouseConfig) -> Option<ConsensusPoint> {
+    if valid.len() < 3 {
+        return None;
+    }
+
+    let score = |cx: f64, cy: f64| -> Option<(f64, usize)> {
+        let mut s = 0.0_f64;
+        let mut w_sum = 0.0_f64;
+        let mut clear = 0usize;
+        let mut strong = 0usize;
+
+        for &r in valid {
+            if (cx - r.x).hypot(cy - r.y) < 0.20 {
+                return None;
+            }
+            let w = r.confidence.clamp(0.25, 1.0);
+            w_sum += w;
+            if count_los_occlusions(r.x, r.y, cx, cy, wh) > 0 {
+                s += w * CONSENSUS_OCCLUDED_L.ln();
+            } else {
+                let l = ray_polar_likelihood(r, cx, cy);
+                s += w * l.ln();
+                clear += 1;
+                if l >= CONSENSUS_MIN_LIKELIHOOD {
+                    strong += 1;
+                }
+            }
+        }
+
+        if clear < 2 || w_sum <= 0.0 {
+            None
+        } else {
+            Some((s / w_sum, strong))
+        }
+    };
+
+    let step = (wh.width.max(wh.height) / 60.0).max(0.15);
+    let nx = (wh.width / step).ceil() as usize;
+    let ny = (wh.height / step).ceil() as usize;
+
+    let mut best_pos: Option<(f64, f64)> = None;
+    let mut best_score = f64::NEG_INFINITY;
+
+    for ix in 0..=nx {
+        let cx = ((ix as f64) * step).min(wh.width);
+        for iy in 0..=ny {
+            let cy = ((iy as f64) * step).min(wh.height);
+            if let Some((sc, strong)) = score(cx, cy) {
+                if strong >= 2 && sc > best_score {
+                    best_score = sc;
+                    best_pos = Some((cx, cy));
+                }
+            }
+        }
+    }
+
+    let (bx, by) = best_pos?;
+    let fine_step = 0.03;
+    let n = (step / fine_step).ceil() as i32;
+    let mut fx = bx;
+    let mut fy = by;
+
+    for i in -n..=n {
+        let cx = (bx + (i as f64) * fine_step).clamp(0.0, wh.width);
+        for j in -n..=n {
+            let cy = (by + (j as f64) * fine_step).clamp(0.0, wh.height);
+            if let Some((sc, strong)) = score(cx, cy) {
+                if strong >= 2 && sc > best_score {
+                    best_score = sc;
+                    fx = cx;
+                    fy = cy;
+                }
+            }
+        }
+    }
+
+    let mut strong_nodes: Vec<(&str, f64, f64)> = Vec::new();
+    for &r in valid {
+        if count_los_occlusions(r.x, r.y, fx, fy, wh) == 0 {
+            let l = ray_polar_likelihood(r, fx, fy);
+            if l >= CONSENSUS_MIN_LIKELIHOOD {
+                strong_nodes.push((r.node_id.as_str(), l * r.confidence, r.confidence));
+            }
+        }
+    }
+    if strong_nodes.len() < 2 {
+        return None;
+    }
+
+    strong_nodes.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mean_conf = strong_nodes.iter().map(|t| t.2).sum::<f64>() / (strong_nodes.len() as f64);
+    let geo = best_score.exp();
+    let conf = (mean_conf * geo.sqrt()).clamp(0.0, 1.0);
+
+    Some(ConsensusPoint {
+        x: fx,
+        y: fy,
+        conf,
+        node_a: strong_nodes[0].0.to_string(),
+        node_b: strong_nodes[1].0.to_string(),
+    })
+}
+
 /// Calcula interseções válidas entre todos os pares de nós ativos dentro do galpão,
 /// fundindo ângulos + diferença de nível (`ILD`), refinamento SRP (3+ nós) e visada direta contra paredes.
 pub fn triangulate_active_nodes(
@@ -609,7 +774,7 @@ pub fn triangulate_active_nodes(
             if r.confidence < 0.25 {
                 return false;
             }
-            if r.mode == "180" && r.local_deg.abs() > 95.0 {
+            if (r.mode == "180" || r.mount == ArrayMount::Vertical) && r.local_deg.abs() > 95.0 {
                 return false;
             }
             true
@@ -661,6 +826,30 @@ pub fn triangulate_active_nodes(
                 ));
             }
         }
+    }
+
+    // Consenso global SRP (3+ nós): descarta cruzamentos "fantasma" de nós travados em reflexões especulares
+    if let Some(cp) = global_srp_consensus(&valid, warehouse) {
+        let gated: Vec<(TriangulatedSource, usize)> = candidates
+            .iter()
+            .filter(|(s, _)| (s.x - cp.x).hypot(s.y - cp.y) <= CONSENSUS_GATE_M)
+            .cloned()
+            .collect();
+        candidates = if gated.is_empty() {
+            vec![(
+                TriangulatedSource {
+                    x: cp.x,
+                    y: cp.y,
+                    label: "TRIANGULADO".to_string(),
+                    node_a: cp.node_a,
+                    node_b: cp.node_b,
+                    confidence: cp.conf,
+                },
+                0,
+            )]
+        } else {
+            gated
+        };
     }
 
     let has_clear_los = candidates.iter().any(|(_, occ)| *occ == 0);
@@ -943,6 +1132,8 @@ mod tests {
             node_id: id.to_string(),
             x,
             y,
+            z: default_node_z(),
+            mount: ArrayMount::Horizontal,
             world_deg,
             local_deg,
             mode: "360".to_string(),
@@ -1127,6 +1318,71 @@ mod tests {
         assert_eq!(res[0].node_a, "Nó A");
         assert_eq!(res[0].node_b, "Nó B");
         assert!((res[0].x - tx).hypot(res[0].y - ty) < 0.05);
+    }
+
+    #[test]
+    fn test_ild_3d_accounts_for_different_node_heights() {
+        let mut wh = WarehouseConfig::default(); // 4x3m
+        wh.source_z = 1.2;
+
+        // Nó A baixo (z=1.2m) e Nó B alto na parede (z=3.2m), mesma distância horizontal de 1,5m (tx=2.0)
+        // Em 3D: dA = 1.5m, dB = hypot(1.5, 2.0) = 2.5m => B é ~4.44 dB mais baixo apesar de estar no centro XY
+        let mut r_a = make_ray("Nó A", 0.5, 1.5, 90.0, 2.0, 1.5, 0.0, 0.0, 0.90);
+        let mut r_b = make_ray("Nó B", 3.5, 1.5, -90.0, 2.0, 1.5, 0.0, 0.0, 0.90);
+        r_a.z = 1.2;
+        r_b.z = 3.2;
+        r_a.mount = ArrayMount::Vertical;
+        r_b.mount = ArrayMount::Vertical;
+        let true_ild = 20.0 * (2.5_f64 / 1.5_f64).log10();
+        r_a.spl_db = 78.0 + true_ild;
+        r_b.spl_db = 78.0;
+
+        let res = triangulate_active_nodes(&[r_a, r_b], &wh);
+        assert_eq!(res.len(), 1);
+        assert!(
+            (res[0].x - 2.0).abs() < 0.08 && (res[0].y - 1.5).abs() < 0.08,
+            "ILD 3D deveria manter fonte no centro (x=2.0m) compensando altura Z diferente (obteve x={:.3}m, y={:.3}m)",
+            res[0].x,
+            res[0].y
+        );
+    }
+
+    #[test]
+    fn test_global_consensus_rejects_specular_ghost_from_third_node() {
+        let wh = WarehouseConfig::default(); // 4x3 m
+        let (tx, ty) = (2.0_f64, 1.6_f64);
+        let r_a = make_ray("Nó A", 0.5, 0.4, 180.0, tx, ty, 0.0, 0.0, 0.90);
+        let r_b = make_ray("Nó B", 3.5, 0.4, 180.0, tx, ty, 0.0, 0.0, 0.90);
+        // Nó C travado na reflexão de parede (aponta para 3.6, 2.0), com lóbulo direto residual de 0.45
+        let mut r_c = make_ray("Nó C", 2.0, 2.8, 0.0, 3.6, 2.0, 0.0, 0.0, 0.85);
+        let true_local_c = signed_angle_diff_deg((tx - 2.0).atan2(-(ty - 2.8)).to_degrees(), 0.0);
+        let direct = make_test_polar(true_local_c);
+        for (v, d) in r_c.srp_polar.iter_mut().zip(direct.iter()) {
+            *v = v.max(0.45 * d);
+        }
+        // Documenta o cenário: o cruzamento A-C sem consenso cai longe da fonte (~(2.92, 2.34))
+        let ghost = triangulate_rays(
+            r_a.x,
+            r_a.y,
+            r_a.world_deg,
+            r_c.x,
+            r_c.y,
+            r_c.world_deg,
+            wh.width,
+            wh.height,
+        )
+        .unwrap();
+        assert!((ghost.0 - tx).hypot(ghost.1 - ty) > 1.0);
+        let res = triangulate_active_nodes(&[r_a, r_b, r_c], &wh);
+        assert!(!res.is_empty());
+        for s in &res {
+            assert!(
+                (s.x - tx).hypot(s.y - ty) < 0.30,
+                "fantasma não rejeitado: ({:.2},{:.2})",
+                s.x,
+                s.y
+            );
+        }
     }
 }
 

@@ -1,0 +1,57 @@
+====================================================================
+  BACKSENSE v2.0 — PACOTE PORTÁTIL PARA PENDRIVE
+====================================================================
+
+1. COMO USAR NO PENDRIVE
+--------------------------------------------------------------------
+Copie toda a pasta "BackSense_Pendrive" para a raiz do seu pendrive.
+Todos os dados (mapa da sala, banco backsense.db, perfis e WAVs)
+sao gravados dentro da subpasta "dados\".
+
+- No Linux (Ubuntu, Debian, Mint, etc.):
+  Abra o terminal na pasta do pendrive e execute:
+      ./iniciar_linux.sh
+  (Para demonstracao sem ESP32-S3, rode: ./iniciar_linux.sh --sim)
+
+- No Windows 10 / 11:
+  De um duplo clique em:
+      iniciar_windows.bat
+  (Para demonstracao sem ESP32-S3, passe o argumento --sim)
+
+  OBS sobre Windows: como esta maquina de build roda Linux sem
+  cross-compiler MinGW instalado, gere "bin\backsense_windows.exe"
+  uma unica vez rodando "compilar_windows.bat" em um PC Windows
+  com Rust (https://rustup.rs) antes de levar para a apresentacao.
+
+- No Celular Android:
+  Instale o arquivo "BackSense_Android.apk" no aparelho.
+
+2. DESCOBERTA AUTOMATICA DO IP DO SERVIDOR (BSSR :5008)
+--------------------------------------------------------------------
+Os nos ESP32-S3 com o firmware atualizado NAO dependem mais do IP
+fixo da sua maquina:
+- Conecte o notebook e os ESP32-S3 na mesma rede Wi-Fi (ou no
+  hotspot do celular).
+- O servidor BackSense envia um beacon "BSSR" em broadcast UDP na
+  porta 5008 a cada 2 segundos.
+- Ao receber o beacon, os ESP32-S3 atualizam automaticamente o IP de
+  destino do streaming UDP (:5005) e reconectam o cliente MQTT
+  (:1883) para o novo notebook.
+- A URL de acesso na rede aparece no terminal ao iniciar o servidor.
+
+3. PORTAS E FIREWALL
+--------------------------------------------------------------------
+Se rodar no Windows ou Linux com firewall ativo, libere:
+- UDP 5005 : Streaming de audio (ESP32 -> PC)
+- UDP 5008 : P2P entre ESPs + descoberta automatica BSSR
+- UDP 5009 : Retransmissao NACK + comandos remotos (PC -> ESP32)
+- TCP 1883 : Broker MQTT 3.1.1 embutido
+- TCP 8080 : Painel Web e WebSocket (navegador / App Android)
+
+4. CUIDADO COM O PENDRIVE
+--------------------------------------------------------------------
+Encerre o servidor com Ctrl+C antes de remover o pendrive, para
+garantir que o banco backsense.db e gravacoes .wav sejam fechados
+corretamente.
+====================================================================
+

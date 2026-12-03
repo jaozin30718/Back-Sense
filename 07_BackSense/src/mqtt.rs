@@ -2,10 +2,10 @@
 //! Implementação assíncrona em Rust puro sobre Tokio TCP (zero dependências externas).
 
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Notify};
@@ -490,6 +490,8 @@ async fn run_external_bridge_loop(state: Arc<MqttBrokerState>) {
                 let (mut reader, mut writer) = stream.into_split();
                 let mut ping_tick = tokio::time::interval(Duration::from_secs(15));
                 ping_tick.tick().await;
+                let mut sent_echo_guard: VecDeque<(String, Vec<u8>, Instant)> =
+                    VecDeque::with_capacity(64);
 
                 loop {
                     let cur_target = state.external_addr.read().unwrap().clone();
@@ -515,6 +517,7 @@ async fn run_external_bridge_loop(state: Arc<MqttBrokerState>) {
                                     if writer.write_all(&raw).await.is_err() {
                                         break;
                                     }
+                                    record_external_outbound(&mut sent_echo_guard, topic, payload, Instant::now());
                                 }
                                 None => break,
                             }
@@ -528,8 +531,8 @@ async fn run_external_bridge_loop(state: Arc<MqttBrokerState>) {
                                                 let _ = writer.write_all(&encode_puback(id)).await;
                                             }
                                         }
-                                        // Evita loop de telemetria gerada pelo servidor; aceita comandos/status externos
-                                        if topic.ends_with("/cmd") || topic.contains("/p2p/") || !topic.ends_with("/telemetry") {
+                                        // Descarta telemetria/alertas unidirecionais e ecos das próprias mensagens do servidor
+                                        if should_accept_external_publish(&mut sent_echo_guard, &topic, &payload, Instant::now()) {
                                             state.route_publish(&topic, payload, qos, retain, None, true);
                                         }
                                     }
@@ -554,6 +557,51 @@ async fn run_external_bridge_loop(state: Arc<MqttBrokerState>) {
             _ = state.external_notify.notified() => {}
         }
     }
+}
+
+fn record_external_outbound(
+    guard: &mut VecDeque<(String, Vec<u8>, Instant)>,
+    topic: String,
+    payload: Vec<u8>,
+    now: Instant,
+) {
+    while let Some((_, _, ts)) = guard.front() {
+        if now.duration_since(*ts) > Duration::from_secs(8) || guard.len() >= 64 {
+            guard.pop_front();
+        } else {
+            break;
+        }
+    }
+    guard.push_back((topic, payload, now));
+}
+
+fn should_accept_external_publish(
+    guard: &mut VecDeque<(String, Vec<u8>, Instant)>,
+    topic: &str,
+    payload: &[u8],
+    now: Instant,
+) -> bool {
+    if topic == "backsense/telemetry"
+        || topic.ends_with("/telemetry")
+        || topic == "backsense/nr15/alerts"
+    {
+        return false;
+    }
+    while let Some((_, _, ts)) = guard.front() {
+        if now.duration_since(*ts) > Duration::from_secs(8) {
+            guard.pop_front();
+        } else {
+            break;
+        }
+    }
+    if let Some(pos) = guard
+        .iter()
+        .position(|(t, p, _)| t == topic && p.as_slice() == payload)
+    {
+        guard.remove(pos);
+        return false;
+    }
+    true
 }
 
 struct RawMqttPacket {
@@ -942,5 +990,44 @@ mod tests {
         let (l_topic, _, _, _, l_payload) = parse_publish_packet(&lwt_pkt).unwrap();
         assert_eq!(l_topic, "backsense/nodes/b/status");
         assert_eq!(l_payload, b"{\"online\":false}");
+    }
+
+    #[test]
+    fn test_external_bridge_echo_suppression() {
+        let mut guard = VecDeque::new();
+        let t0 = Instant::now();
+        let payload = b"{\"action\":\"blink\",\"cmd_seq\":55}".to_vec();
+
+        record_external_outbound(&mut guard, "backsense/p2p/cmd".to_string(), payload.clone(), t0);
+
+        // Telemetria e alertas originados pelo servidor são sempre rejeitados no retorno
+        assert!(!should_accept_external_publish(
+            &mut guard,
+            "backsense/telemetry",
+            b"{}",
+            t0
+        ));
+        assert!(!should_accept_external_publish(
+            &mut guard,
+            "backsense/nr15/alerts",
+            b"{}",
+            t0
+        ));
+
+        // O primeiro retorno idêntico é o eco da própria publicação -> deve ser bloqueado
+        assert!(!should_accept_external_publish(
+            &mut guard,
+            "backsense/p2p/cmd",
+            &payload,
+            t0 + Duration::from_millis(50)
+        ));
+
+        // Uma publicação subsequente externa independente (mesmo payload após consumo do eco) é aceita
+        assert!(should_accept_external_publish(
+            &mut guard,
+            "backsense/p2p/cmd",
+            &payload,
+            t0 + Duration::from_millis(100)
+        ));
     }
 }

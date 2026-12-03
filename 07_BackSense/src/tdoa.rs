@@ -17,6 +17,22 @@ pub const SRP_GRID_SIZE: usize = 360;
 /// Quantidade de setores angulares exportados para o Radar Polar Web (passo de 5°).
 pub const SRP_POLAR_BINS: usize = 72;
 
+/// Modo físico de montagem da PCB no ambiente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrayMount {
+    /// Placa deitada na horizontal (chão/mesa/teto): 0° aponta para Frente (`direction`) no plano XY.
+    Horizontal,
+    /// Placa em pé na vertical (parede/tripé): plano da PCB fica em pé; reconstrói azimute horizontal no semiplano frontal.
+    Vertical,
+}
+
+impl Default for ArrayMount {
+    fn default() -> Self {
+        Self::Horizontal
+    }
+}
+
 /// Algoritmo de estimativa de Direção de Chegada (DOA).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,16 +65,25 @@ pub const ARRAY_CENTROID: [f64; 2] = [
 /// Atraso físico máximo entre pares (~353 µs para 121 mm; margem para tolerância numérica).
 const MAX_TAU_S: f64 = 0.00045;
 
-/// Escalas radiais (`cos(elevação)`) avaliadas no SRP-PHAT para manter sensibilidade em fontes elevadas (0°, ~39°, ~56°).
+/// Escalas radiais (`cos(elevação)`) avaliadas no SRP-PHAT horizontal para fontes elevadas (0°, ~39°, ~56°).
 const SRP_ELEV_SHELLS: [(f64, f64); 3] = [(1.0, 1.0), (0.78, 0.95), (0.56, 0.90)];
 
+/// Ângulos de elevação avaliados no modo `ArrayMount::Vertical` (-65° a +65° em passos de 5°).
+const SRP_VERT_ELEVS_DEG: [f64; 27] = [
+    -65.0, -60.0, -55.0, -50.0, -45.0, -40.0, -35.0, -30.0, -25.0, -20.0, -15.0, -10.0, -5.0,
+    0.0,
+    5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0,
+];
+const SRP_VERT_AZ_MIN: i32 = -90;
+const SRP_VERT_AZ_MAX: i32 = 90;
+const SRP_VERT_AZ_LEN: usize = (SRP_VERT_AZ_MAX - SRP_VERT_AZ_MIN + 1) as usize;
+
 /// Calcula os atrasos teóricos de chegada `t_i` (em segundos, relativos ao centroide)
-/// para uma onda plana chegando da direção `angle_deg` (0° = Frente / Topo, +90° = Direita, 180° = Trás / M1, -90° = Esquerda).
-pub fn arrival_times_for_angle(angle_deg: f64) -> [f64; 3] {
-    let rad = angle_deg.to_radians();
+/// dado um vetor unitário projetado no plano da PCB (`s_right` em `+X` direita M2->M3, `s_top` em `-Y` topo 0°).
+pub fn arrival_times_for_pcb_vec(s_right: f64, s_top: f64) -> [f64; 3] {
     // Vetor de propagação da onda (da fonte em direção ao arranjo) no sistema da PCB (+X Dir, +Y Sul)
-    let kx = -rad.sin();
-    let ky = rad.cos();
+    let kx = -s_right;
+    let ky = s_top;
     let mut times = [0.0_f64; 3];
     for (i, pos) in MIC_POSITIONS.iter().enumerate() {
         let dx = pos[0] - ARRAY_CENTROID[0];
@@ -66,6 +91,13 @@ pub fn arrival_times_for_angle(angle_deg: f64) -> [f64; 3] {
         times[i] = (dx * kx + dy * ky) / SOUND_SPEED;
     }
     times
+}
+
+/// Calcula os atrasos teóricos de chegada `t_i` (em segundos, relativos ao centroide)
+/// para uma onda plana no plano da PCB chegando da direção `angle_deg` (`0°` = Topo, `+90°` = Direita).
+pub fn arrival_times_for_angle(angle_deg: f64) -> [f64; 3] {
+    let rad = angle_deg.to_radians();
+    arrival_times_for_pcb_vec(rad.sin(), rad.cos())
 }
 
 fn wrap_angle_deg(mut deg: f64) -> f64 {
@@ -89,8 +121,11 @@ struct SrpSteeringEntry {
 #[derive(Debug, Clone)]
 pub struct TdoaEstimate {
     pub algorithm: DoaAlgorithm,
+    pub mount: ArrayMount,
+    pub sector_180: bool,
     pub angle_deg: f64,
     pub raw_angle_deg: f64,
+    pub elevation_deg: f64,
     pub t12_us: f64,
     pub t13_us: f64,
     pub t23_us: f64,
@@ -109,8 +144,11 @@ impl Default for TdoaEstimate {
     fn default() -> Self {
         Self {
             algorithm: DoaAlgorithm::SrpPhat,
+            mount: ArrayMount::Horizontal,
+            sector_180: false,
             angle_deg: 0.0,
             raw_angle_deg: 0.0,
+            elevation_deg: 0.0,
             t12_us: 0.0,
             t13_us: 0.0,
             t23_us: 0.0,
@@ -270,6 +308,13 @@ impl CircularParticleFilter {
             + self.next_u01()
             + self.next_u01();
         s - 6.0
+    }
+
+    fn reset(&mut self) {
+        self.initialized = false;
+        self.mode_deg = 0.0;
+        self.mode_vel_deg = 0.0;
+        self.innov_ema_deg = 0.0;
     }
 
     /// Semeia a nuvem em torno de `center_deg`, reservando ~15% de partículas exploratórias no círculo.
@@ -582,6 +627,8 @@ impl CircularParticleFilter {
 /// Motor MSC-SRP-PHAT & PHAT-β com Filtro de Partículas Circular reutilizável sem alocações no caminho crítico.
 pub struct TdoaEngine {
     sample_rate: u32,
+    mount: ArrayMount,
+    sector_180: bool,
     window_len: usize,
     n_fft: usize,
     interp: usize,
@@ -612,6 +659,7 @@ pub struct TdoaEngine {
     cross_buf: Vec<Complex<f64>>,
     cc_pairs: [Vec<f64>; 3],
     srp_lut_shells: [Vec<SrpSteeringEntry>; 3],
+    srp_lut_vertical: Vec<Vec<SrpSteeringEntry>>,
     inst_srp_grid: [f64; SRP_GRID_SIZE],
     inst_angle_deg: f64,
     srp_grid: [f64; SRP_GRID_SIZE],
@@ -648,6 +696,8 @@ impl TdoaEngine {
         let k3_vec = build_k3_offset_vec(&pinv);
         let mut engine = Self {
             sample_rate: 0,
+            mount: ArrayMount::Horizontal,
+            sector_180: false,
             window_len: 0,
             n_fft: 0,
             interp: 16,
@@ -682,6 +732,9 @@ impl TdoaEngine {
                 Vec::with_capacity(SRP_GRID_SIZE),
                 Vec::with_capacity(SRP_GRID_SIZE),
             ],
+            srp_lut_vertical: (0..SRP_VERT_ELEVS_DEG.len())
+                .map(|_| Vec::with_capacity(SRP_VERT_AZ_LEN))
+                .collect(),
             inst_srp_grid: [0.0; SRP_GRID_SIZE],
             inst_angle_deg: 0.0,
             srp_grid: [0.0; SRP_GRID_SIZE],
@@ -806,6 +859,57 @@ impl TdoaEngine {
                     frac[p] = pos - (i0 as f64);
                 }
                 self.srp_lut_shells[s_idx].push(SrpSteeringEntry { idx0, frac });
+            }
+        }
+
+        // Pré-calcula LUT hemisférica 3D para montagem vertical (azimute -90°..+90° x 13 elevações -66°..+66°)
+        for (e_idx, &elev_deg) in SRP_VERT_ELEVS_DEG.iter().enumerate() {
+            let lut = &mut self.srp_lut_vertical[e_idx];
+            lut.clear();
+            let er = elev_deg.to_radians();
+            let cos_el = er.cos();
+            let s_top = er.sin();
+            for az in SRP_VERT_AZ_MIN..=SRP_VERT_AZ_MAX {
+                let ar = (az as f64).to_radians();
+                let s_right = cos_el * ar.sin();
+                let t = arrival_times_for_pcb_vec(s_right, s_top);
+                let taus = [t[0] - t[1], t[0] - t[2], t[1] - t[2]];
+                let mut idx0 = [0usize; 3];
+                let mut frac = [0.0_f64; 3];
+                for p in 0..3 {
+                    let pos = ((self.max_shift as f64) + taus[p] * scale).clamp(0.0, max_idx);
+                    let i0 = pos.floor() as usize;
+                    idx0[p] = i0;
+                    frac[p] = pos - (i0 as f64);
+                }
+                lut.push(SrpSteeringEntry { idx0, frac });
+            }
+        }
+    }
+
+    pub fn set_mount(&mut self, mount: ArrayMount) {
+        if self.mount != mount {
+            self.mount = mount;
+            self.srp_grid_valid = false;
+            self.srp_grid.fill(0.0);
+            self.inst_flip_streak = 0;
+            self.conf_init = false;
+            self.inactive_streak = 0;
+            self.particle_filter.reset();
+            self.last_estimate.mount = mount;
+            self.last_estimate.elevation_deg = 0.0;
+        }
+    }
+
+    pub fn set_sector_180(&mut self, enabled: bool) {
+        if self.sector_180 != enabled {
+            self.sector_180 = enabled;
+            self.last_estimate.sector_180 = enabled;
+            if enabled && self.last_estimate.angle_deg.abs() > 95.0 {
+                self.srp_grid_valid = false;
+                self.inst_flip_streak = 0;
+                self.conf_init = false;
+                self.particle_filter.reset();
             }
         }
     }
@@ -1281,25 +1385,83 @@ impl TdoaEngine {
         [0.0, s, s]
     }
 
-    /// Avalia a potência SRP-PHAT exata para um ângulo arbitrário `angle_deg` nas 3 cascas de elevação.
-    fn eval_srp_at_angle(&self, angle_deg: f64) -> f64 {
-        let t = arrival_times_for_angle(angle_deg);
-        let base_taus = [t[0] - t[1], t[0] - t[2], t[1] - t[2]];
+    /// Avalia a potência SRP-PHAT exata para um azimute `angle_deg`, retornando `(score, elev_deg)`.
+    /// Em `ArrayMount::Vertical`, projeta no hemisfério frontal variando a elevação vertical (`-66°..+66°`).
+    fn eval_srp_at_angle_with_elev(&self, angle_deg: f64) -> (f64, f64) {
         let scale = (self.interp as f64) * (self.sample_rate as f64);
         let hw_shift = self.hw_shift_samples();
-        let mut best_shell = f64::NEG_INFINITY;
-        for &(cos_el, shell_w) in &SRP_ELEV_SHELLS {
+
+        if self.mount == ArrayMount::Horizontal {
+            let t = arrival_times_for_angle(angle_deg);
+            let base_taus = [t[0] - t[1], t[0] - t[2], t[1] - t[2]];
+            let mut best_shell = f64::NEG_INFINITY;
+            for &(cos_el, shell_w) in &SRP_ELEV_SHELLS {
+                let mut vals = [0.0_f64; 3];
+                for p in 0..3 {
+                    let pos = (self.max_shift as f64) + base_taus[p] * cos_el * scale + hw_shift[p];
+                    vals[p] = sample_cc_pos(&self.cc_pairs[p], pos);
+                }
+                let val = score_srp_pairs(vals, shell_w);
+                if val > best_shell {
+                    best_shell = val;
+                }
+            }
+            return (best_shell, 0.0);
+        }
+
+        let wrapped = wrap_angle_deg(angle_deg);
+        let (az, back_atten) = if wrapped > 90.0 {
+            let excess = wrapped - 90.0;
+            (180.0 - wrapped, 0.30 * (-excess / 14.0).exp())
+        } else if wrapped < -90.0 {
+            let excess = -wrapped - 90.0;
+            (-180.0 - wrapped, 0.30 * (-excess / 14.0).exp())
+        } else {
+            (wrapped, 1.0)
+        };
+        let ar = az.to_radians();
+        let sin_az = ar.sin();
+
+        let eval_3d = |elev_deg: f64| -> f64 {
+            let er = elev_deg.to_radians();
+            let s_right = er.cos() * sin_az;
+            let s_top = er.sin();
+            let t = arrival_times_for_pcb_vec(s_right, s_top);
+            let taus = [t[0] - t[1], t[0] - t[2], t[1] - t[2]];
             let mut vals = [0.0_f64; 3];
             for p in 0..3 {
-                let pos = (self.max_shift as f64) + base_taus[p] * cos_el * scale + hw_shift[p];
+                let pos = (self.max_shift as f64) + taus[p] * scale + hw_shift[p];
                 vals[p] = sample_cc_pos(&self.cc_pairs[p], pos);
             }
-            let val = score_srp_pairs(vals, shell_w);
-            if val > best_shell {
-                best_shell = val;
+            let w = 1.0 - 0.005 * (elev_deg.abs() / 65.0);
+            score_srp_pairs(vals, w)
+        };
+
+        let mut best_val = f64::NEG_INFINITY;
+        let mut best_elev = 0.0_f64;
+        for &elev_deg in &SRP_VERT_ELEVS_DEG {
+            let v = eval_3d(elev_deg);
+            if v > best_val {
+                best_val = v;
+                best_elev = elev_deg;
             }
         }
-        best_shell
+        // Refino fino da elevação ao redor da banda vencedora (±6° em passos de 2°)
+        let coarse_el = best_elev;
+        for step in -3..=3 {
+            let cand_el = (coarse_el + (step as f64) * 2.0).clamp(-72.0, 72.0);
+            let v = eval_3d(cand_el);
+            if v > best_val {
+                best_val = v;
+                best_elev = cand_el;
+            }
+        }
+        (best_val * back_atten, best_elev)
+    }
+
+    #[inline]
+    fn eval_srp_at_angle(&self, angle_deg: f64) -> f64 {
+        self.eval_srp_at_angle_with_elev(angle_deg).0
     }
 
     /// Interpola linearmente o mapa `srp_grid` (360°) em um ângulo arbitrário.
@@ -1308,31 +1470,70 @@ impl TdoaEngine {
     }
 
     /// Varre os 360 graus via LUT SRP-PHAT, acumula temporalmente em sons contínuos para suprimir lóbulos espúrios
-    /// e refina o pico global em sub-grau.
-    fn compute_srp_phat(&mut self, array_dbfs: f64) -> (f64, f64, f64, Vec<f32>, Vec<f32>) {
+    /// e refina o pico global em sub-grau. Retorna `(angle_deg, confidence, contrast, polar, energy_db, elevation_deg)`.
+    fn compute_srp_phat(&mut self, array_dbfs: f64) -> (f64, f64, f64, Vec<f32>, Vec<f32>, f64) {
         let mut inst_vals = [0.0_f64; SRP_GRID_SIZE];
         let mut inst_best_g = 0usize;
         let mut inst_best_val = f64::NEG_INFINITY;
         let hw_shift = self.hw_shift_samples();
 
-        for g in 0..SRP_GRID_SIZE {
-            let mut max_shell = f64::NEG_INFINITY;
-            for (s_idx, &(_, shell_w)) in SRP_ELEV_SHELLS.iter().enumerate() {
-                let entry = self.srp_lut_shells[s_idx][g];
-                let mut vals = [0.0_f64; 3];
-                for p in 0..3 {
-                    let pos = (entry.idx0[p] as f64) + entry.frac[p] + hw_shift[p];
-                    vals[p] = sample_cc_pos(&self.cc_pairs[p], pos);
+        if self.mount == ArrayMount::Horizontal {
+            for g in 0..SRP_GRID_SIZE {
+                let mut max_shell = f64::NEG_INFINITY;
+                for (s_idx, &(_, shell_w)) in SRP_ELEV_SHELLS.iter().enumerate() {
+                    let entry = self.srp_lut_shells[s_idx][g];
+                    let mut vals = [0.0_f64; 3];
+                    for p in 0..3 {
+                        let pos = (entry.idx0[p] as f64) + entry.frac[p] + hw_shift[p];
+                        vals[p] = sample_cc_pos(&self.cc_pairs[p], pos);
+                    }
+                    let sv = score_srp_pairs(vals, shell_w);
+                    if sv > max_shell {
+                        max_shell = sv;
+                    }
                 }
-                let sv = score_srp_pairs(vals, shell_w);
-                if sv > max_shell {
-                    max_shell = sv;
+                inst_vals[g] = max_shell;
+                if max_shell > inst_best_val {
+                    inst_best_val = max_shell;
+                    inst_best_g = g;
                 }
             }
-            inst_vals[g] = max_shell;
-            if max_shell > inst_best_val {
-                inst_best_val = max_shell;
-                inst_best_g = g;
+        } else {
+            // Placa vertical: varre o hemisfério frontal (-90°..+90°, g=90..=270) sobre as 13 elevações
+            for vg in 0..SRP_VERT_AZ_LEN {
+                let g = 90 + vg;
+                let mut max_el = f64::NEG_INFINITY;
+                for (e_idx, &elev_deg) in SRP_VERT_ELEVS_DEG.iter().enumerate() {
+                    let entry = self.srp_lut_vertical[e_idx][vg];
+                    let mut vals = [0.0_f64; 3];
+                    for p in 0..3 {
+                        let pos = (entry.idx0[p] as f64) + entry.frac[p] + hw_shift[p];
+                        vals[p] = sample_cc_pos(&self.cc_pairs[p], pos);
+                    }
+                    let elev_w = 1.0 - 0.005 * (elev_deg.abs() / 65.0);
+                    let sv = score_srp_pairs(vals, elev_w);
+                    if sv > max_el {
+                        max_el = sv;
+                    }
+                }
+                inst_vals[g] = max_el;
+                if max_el > inst_best_val {
+                    inst_best_val = max_el;
+                    inst_best_g = g;
+                }
+            }
+            // Preenche o semiplano traseiro atenuado mantendo continuidade suave nas bordas ±90°
+            for g in 0..90 {
+                // -180°..-91° espelha -0°..-89° (g = 180 - g em termos de índice frontal 180 - g -> 91..180)
+                let mirror_g = 180 - g;
+                let excess = (90 - g) as f64;
+                inst_vals[g] = inst_vals[mirror_g] * 0.30 * (-excess / 14.0).exp();
+            }
+            for g in 271..SRP_GRID_SIZE {
+                // +91°..+179° espelha +89°..+1° (mirror_g = 540 - g => 269..181)
+                let mirror_g = 540 - g;
+                let excess = (g - 270) as f64;
+                inst_vals[g] = inst_vals[mirror_g] * 0.30 * (-excess / 14.0).exp();
             }
         }
         self.inst_srp_grid = inst_vals;
@@ -1420,10 +1621,15 @@ impl TdoaEngine {
         let mut fine_best_val = best_val;
         for k in -6..=6 {
             let cand = base_deg + (k as f64) * step_fine;
-            let v = eval_combined(self, cand);
+            let cand_clamped = if self.mount == ArrayMount::Vertical {
+                cand.clamp(-90.0, 90.0)
+            } else {
+                cand
+            };
+            let v = eval_combined(self, cand_clamped);
             if v > fine_best_val {
                 fine_best_val = v;
-                fine_best_deg = cand;
+                fine_best_deg = cand_clamped;
             }
         }
         let ym = eval_combined(self, fine_best_deg - step_fine);
@@ -1435,12 +1641,21 @@ impl TdoaEngine {
         } else {
             0.0
         };
-        let srp_angle_deg = wrap_angle_deg(fine_best_deg + delta_fine);
+        let mut srp_angle_deg = wrap_angle_deg(fine_best_deg + delta_fine);
+        if self.mount == ArrayMount::Vertical {
+            srp_angle_deg = srp_angle_deg.clamp(-90.0, 90.0);
+        }
+        let (_, srp_elev_deg) = self.eval_srp_at_angle_with_elev(srp_angle_deg);
 
         // Calcula nível médio fora do lóbulo principal (> 25° do pico) para medir o contraste espacial
         let mut sidelobe_sum = 0.0_f64;
         let mut sidelobe_cnt = 0usize;
-        for g in 0..SRP_GRID_SIZE {
+        let (g_start, g_end) = if self.mount == ArrayMount::Vertical {
+            (90usize, 271usize)
+        } else {
+            (0usize, SRP_GRID_SIZE)
+        };
+        for g in g_start..g_end {
             let diff = g.abs_diff(best_g);
             let circ_dist = diff.min(SRP_GRID_SIZE - diff);
             if circ_dist > 25 {
@@ -1490,7 +1705,14 @@ impl TdoaEngine {
             energy_db.push((array_dbfs - drop_db).clamp(-90.0, 0.0) as f32);
         }
 
-        (srp_angle_deg, srp_confidence, srp_contrast, polar, energy_db)
+        (
+            srp_angle_deg,
+            srp_confidence,
+            srp_contrast,
+            polar,
+            energy_db,
+            srp_elev_deg,
+        )
     }
 
     /// Atualiza o piso adaptativo de ruído RMS e retorna `(adaptive_thresh, onset_detected, is_reverb_tail, is_steady_rms)`.
@@ -1821,16 +2043,39 @@ impl TdoaEngine {
         let linear_confidence = (coh_score * closure_score).clamp(0.0, 1.0);
 
         let [ux, uy] = self.taus_to_wave_vec([t12, t13, t23]);
-        let dx = -ux;
-        let dy = uy;
-        let linear_angle_deg =
-            if dx.is_finite() && dy.is_finite() && (dx.abs() > 1e-9 || dy.abs() > 1e-9) {
+        let (linear_angle_deg, linear_elev_deg) = if self.mount == ArrayMount::Vertical {
+            let s_right = -ux;
+            let s_top = uy;
+            let r_sq = s_right * s_right + s_top * s_top;
+            let (sr, st) = if r_sq > 0.99 {
+                let scale = 0.995 / r_sq.sqrt();
+                (s_right * scale, s_top * scale)
+            } else {
+                (s_right, s_top)
+            };
+            let s_fwd = (1.0 - sr * sr - st * st).max(0.0).sqrt();
+            let az = if sr.is_finite()
+                && st.is_finite()
+                && (sr.abs() > 1e-9 || s_fwd > 1e-9)
+            {
+                sr.atan2(s_fwd).to_degrees()
+            } else {
+                self.last_estimate.raw_angle_deg
+            };
+            let el = st.clamp(-1.0, 1.0).asin().to_degrees();
+            (az, if el.is_finite() { el } else { 0.0 })
+        } else {
+            let dx = -ux;
+            let dy = uy;
+            let az = if dx.is_finite() && dy.is_finite() && (dx.abs() > 1e-9 || dy.abs() > 1e-9) {
                 dx.atan2(dy).to_degrees()
             } else {
                 self.last_estimate.raw_angle_deg
             };
+            (az, 0.0)
+        };
 
-        let (srp_angle_deg, srp_confidence, srp_contrast, srp_polar, srp_energy_db) =
+        let (srp_angle_deg, srp_confidence, srp_contrast, srp_polar, srp_energy_db, srp_elev_deg) =
             self.compute_srp_phat(array_dbfs);
 
         // Mesmo quando o ruído estacionário não dispara o gatilho de detecção de evento,
@@ -1838,6 +2083,8 @@ impl TdoaEngine {
         if !vad_triggered {
             let mut est = self.last_estimate.clone();
             est.algorithm = algorithm;
+            est.mount = self.mount;
+            est.sector_180 = self.sector_180;
             est.adaptive_floor_rms = self.noise_rms_floor;
             est.onset_detected = false;
             est.noise_weighted = noise_weighted;
@@ -1854,9 +2101,9 @@ impl TdoaEngine {
             return est;
         }
 
-        let (raw_angle_deg, base_confidence) = match algorithm {
-            DoaAlgorithm::SrpPhat => (srp_angle_deg, srp_confidence),
-            DoaAlgorithm::GccPhatLinear => (linear_angle_deg, linear_confidence),
+        let (raw_angle_deg, base_confidence, elevation_deg) = match algorithm {
+            DoaAlgorithm::SrpPhat => (srp_angle_deg, srp_confidence, srp_elev_deg),
+            DoaAlgorithm::GccPhatLinear => (linear_angle_deg, linear_confidence, linear_elev_deg),
         };
         // Penaliza frames onde os pares apresentam inconsistência de fechamento, baixa coerência mediana
         // ou baixa razão sinal/ruído frente ao piso do ambiente (rejeita disparos falsos em ambientes ruidosos)
@@ -1890,16 +2137,27 @@ impl TdoaEngine {
         };
 
         // Histerese Schmitt para evitar pisca-pisca de ativo/inativo em rajadas ruidosas
+        // Quando o nó opera em setor 180°, sons vindos pelas costas (|raw| > 90..95°) são descartados
+        let sector_180_limit = if self.last_estimate.active { 95.0 } else { 90.0 };
+        let outside_sector_180 =
+            self.sector_180 && self.mount == ArrayMount::Horizontal && raw_angle_deg.abs() > sector_180_limit;
         let active_gate = if self.last_estimate.active { 0.22 } else { 0.29 };
-        if confidence < active_gate {
+        if confidence < active_gate || outside_sector_180 {
             let mut est = self.last_estimate.clone();
             est.algorithm = algorithm;
+            est.mount = self.mount;
+            est.sector_180 = self.sector_180;
             est.raw_angle_deg = raw_angle_deg;
+            est.elevation_deg = elevation_deg;
             est.t12_us = t12 * 1e6;
             est.t13_us = t13 * 1e6;
             est.t23_us = t23 * 1e6;
             est.closure_err_us = closure_err_us;
-            est.confidence = confidence;
+            est.confidence = if outside_sector_180 {
+                (confidence * 0.35).min(0.18)
+            } else {
+                confidence
+            };
             est.srp_contrast = srp_contrast;
             est.srp_polar = srp_polar;
             est.srp_energy_db = srp_energy_db;
@@ -1915,13 +2173,23 @@ impl TdoaEngine {
 
         // Rastreamento direcional bayesiano em S^1 via Filtro de Partículas Circular
         // acoplado diretamente ao mapa espacial 360° (com Precedência/Haas em caudas e ataques).
+        let mut clamped_srp_grid = self.inst_srp_grid;
+        let front_only = self.sector_180 || self.mount == ArrayMount::Vertical;
+        if self.sector_180 && self.mount == ArrayMount::Horizontal {
+            // Atenua região traseira para evitar que partículas exploratórias puxem o feixe de 180° para trás
+            for (g, v) in clamped_srp_grid.iter_mut().enumerate() {
+                if g < 85 || g > 275 {
+                    *v *= 0.20;
+                }
+            }
+        }
         let (likelihood_grid, pf_peak_deg) = match algorithm {
-            DoaAlgorithm::SrpPhat => (Some(&self.inst_srp_grid), self.inst_angle_deg),
-            DoaAlgorithm::GccPhatLinear => (None, raw_angle_deg),
+            DoaAlgorithm::SrpPhat => (Some(&clamped_srp_grid), if front_only { self.inst_angle_deg.clamp(-95.0, 95.0) } else { self.inst_angle_deg }),
+            DoaAlgorithm::GccPhatLinear => (None, if front_only { raw_angle_deg.clamp(-95.0, 95.0) } else { raw_angle_deg }),
         };
         let allow_turn_reset = self.inactive_streak >= 22;
         self.inactive_streak = 0;
-        let angle_deg = self.particle_filter.step(
+        let mut angle_deg = self.particle_filter.step(
             likelihood_grid,
             pf_peak_deg,
             confidence,
@@ -1930,10 +2198,17 @@ impl TdoaEngine {
             allow_turn_reset,
             is_reverb_tail,
         );
+        if front_only {
+            let cap = if self.mount == ArrayMount::Vertical { 90.0 } else { 95.0 };
+            angle_deg = wrap_angle_deg(angle_deg).clamp(-cap, cap);
+        }
         let est = TdoaEstimate {
             algorithm,
+            mount: self.mount,
+            sector_180: self.sector_180,
             angle_deg,
             raw_angle_deg,
+            elevation_deg,
             t12_us: t12 * 1e6,
             t13_us: t13 * 1e6,
             t23_us: t23 * 1e6,
@@ -2039,7 +2314,8 @@ mod tests {
         engine.cc_pairs[2].fill(0.0);
         engine.cc_pairs[2][2] = 0.95;
 
-        let (srp_ang, srp_conf, srp_contrast, polar, _energy_db) = engine.compute_srp_phat(-20.0);
+        let (srp_ang, srp_conf, srp_contrast, polar, _energy_db, _elev_deg) =
+            engine.compute_srp_phat(-20.0);
         let err_srp = angular_diff(srp_ang, target_deg);
         assert!(
             err_srp < 2.5,
@@ -3175,5 +3451,167 @@ mod tests {
             "Erro médio em ambiente ruidoso (+3.7 dB SNR) deveria ser < 8° (obteve {:.2}°)",
             mean_err
         );
+    }
+
+    fn vertical_3d_signal(az_deg: f64, elev_deg: f64, sr: u32, len: usize) -> [Vec<f32>; 3] {
+        let er = elev_deg.to_radians();
+        let ar = az_deg.to_radians();
+        let s_right = er.cos() * ar.sin();
+        let s_top = er.sin();
+        let delays = arrival_times_for_pcb_vec(s_right, s_top);
+        let mut out = [vec![0.0_f32; len], vec![0.0_f32; len], vec![0.0_f32; len]];
+        let t0 = 0.012_f64;
+        for c in 0..3 {
+            for i in 0..len {
+                let t = (i as f64) / (sr as f64) - delays[c] - t0;
+                let env = (-0.5 * (t / 0.0024).powi(2)).exp();
+                let wave = (2.0 * PI * 680.0 * t).sin()
+                    + 0.7 * (2.0 * PI * 1490.0 * t).cos()
+                    + 0.5 * (2.0 * PI * 2750.0 * t).sin();
+                out[c][i] = (8000.0 * env * wave) as f32;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn test_vertical_mount_recovers_azimuth_across_different_heights() {
+        let sr = 32000;
+        let cases = [
+            (0.0, -45.0),   // Fonte diretamente à frente, bem abaixo do nó
+            (35.0, -50.0),  // Fonte +35° à direita e muito abaixo (-50° elevação)
+            (-50.0, 42.0),  // Fonte -50° à esquerda e bem acima (+42° elevação)
+            (18.0, 0.0),    // Fonte na mesma altura (anteriormente s_top≈0 falhava no plano 2D)
+        ];
+
+        for &algo in &[DoaAlgorithm::SrpPhat, DoaAlgorithm::GccPhatLinear] {
+            for &(az_deg, elev_deg) in &cases {
+                let mut engine = TdoaEngine::new(sr);
+                engine.set_mount(ArrayMount::Vertical);
+                let sigs = vertical_3d_signal(az_deg, elev_deg, sr, engine.window_len());
+                let est = engine.process_with_options(
+                    &sigs[0], &sigs[1], &sigs[2], sr, 30.0, algo, None,
+                );
+                assert!(
+                    est.active,
+                    "Placa vertical deveria detectar fonte 3D em az={}° elev={}° ({:?})",
+                    az_deg, elev_deg, algo
+                );
+                let az_err = angular_diff(est.raw_angle_deg, az_deg);
+                assert!(
+                    az_err < 2.0,
+                    "Azimute horizontal vertical-3D errado para az={}° elev={}° ({:?}): est={:.2}° (err={:.2}°)",
+                    az_deg, elev_deg, algo, est.raw_angle_deg, az_err
+                );
+                assert!(
+                    (est.elevation_deg - elev_deg).abs() < 6.0,
+                    "Elevação vertical-3D esperada ~{}°, obtida {:.2}° ({:?})",
+                    elev_deg, est.elevation_deg, algo
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_vertical_two_nodes_at_different_heights_triangulate_3d() {
+        use crate::room::{
+            signed_angle_diff_deg, triangulate_active_nodes, wrap_deg_360, ActiveNodeRay,
+            WarehouseConfig,
+        };
+
+        let sr = 32000;
+        let mut wh = WarehouseConfig::default();
+        wh.width = 4.0;
+        wh.height = 3.0;
+        wh.source_z = 1.3;
+
+        // Nó A alto na parede esquerda-topo (z=2.8m) e Nó B baixo no tripé direita-topo (z=0.9m)
+        let node_a = (0.6_f64, 0.4_f64, 2.8_f64, 150.0_f64);
+        let node_b = (3.4_f64, 0.5_f64, 0.9_f64, 210.0_f64);
+        let src = (2.1_f64, 2.1_f64, 1.3_f64);
+
+        let mut rays = Vec::new();
+        for (nid, &(nx, ny, nz, dir)) in [("Nó A", &node_a), ("Nó B", &node_b)].iter() {
+            let dx = src.0 - nx;
+            let dy = src.1 - ny;
+            let dz = src.2 - nz;
+            let dxy = dx.hypot(dy);
+            let world_deg = dx.atan2(-dy).to_degrees();
+            let local_az = signed_angle_diff_deg(world_deg, dir);
+            let elev_deg = dz.atan2(dxy).to_degrees();
+
+            let mut eng = TdoaEngine::new(sr);
+            eng.set_mount(ArrayMount::Vertical);
+            let sigs = vertical_3d_signal(local_az, elev_deg, sr, eng.window_len());
+            let est = eng.process_with_options(
+                &sigs[0], &sigs[1], &sigs[2], sr, 30.0, DoaAlgorithm::SrpPhat, None,
+            );
+            assert!(est.active);
+
+            let dist3d = (dxy * dxy + dz * dz).sqrt();
+            rays.push(ActiveNodeRay {
+                node_id: (*nid).to_string(),
+                x: nx,
+                y: ny,
+                z: nz,
+                mount: ArrayMount::Vertical,
+                world_deg: wrap_deg_360(est.raw_angle_deg + dir),
+                local_deg: est.raw_angle_deg,
+                mode: "180".to_string(),
+                confidence: est.confidence,
+                spl_db: 85.0 - 20.0 * dist3d.log10(),
+                direction_deg: dir,
+                srp_polar: est.srp_polar,
+            });
+        }
+
+        let tri = triangulate_active_nodes(&rays, &wh);
+        assert_eq!(tri.len(), 1);
+        let pos_err = (tri[0].x - src.0).hypot(tri[0].y - src.1);
+        assert!(
+            pos_err < 0.15,
+            "Triangulação com nós em alturas 2.8m e 0.9m deveria convergir em (2.1, 2.1); obteve ({:.3}, {:.3}) err={:.3}m",
+            tri[0].x, tri[0].y, pos_err
+        );
+    }
+
+    #[test]
+    fn test_sector_180_rejects_rear_sources_and_accepts_front() {
+        let sr = 32000;
+        let mut engine = TdoaEngine::new(sr);
+        engine.set_sector_180(true);
+        let win = engine.window_len();
+
+        // Fonte pela frente (+35°) deve ativar dentro do setor frontal
+        let s_front = synthetic_delayed_impulse(35.0, sr, win);
+        let est_front = engine.process_with_options(
+            &s_front[0], &s_front[1], &s_front[2], sr, 30.0, DoaAlgorithm::SrpPhat, None,
+        );
+        assert!(est_front.active, "Fonte frontal (+35°) deveria ativar no modo 180°");
+        assert!(est_front.angle_deg.abs() <= 90.0);
+
+        // Fonte vinda pelas costas (-135° / +160°) NÃO deve ativar o nó em modo 180°
+        for &rear_deg in &[-135.0_f64, 160.0_f64, 180.0_f64] {
+            let mut eng_rear = TdoaEngine::new(sr);
+            eng_rear.set_sector_180(true);
+            let s_rear = synthetic_delayed_impulse(rear_deg, sr, win);
+            let est_rear = eng_rear.process_with_options(
+                &s_rear[0], &s_rear[1], &s_rear[2], sr, 30.0, DoaAlgorithm::SrpPhat, None,
+            );
+            assert!(
+                !est_rear.active,
+                "Modo 180° não deveria ativar som vindo de trás ({}°), obteve angle={:.1}°",
+                rear_deg, est_rear.angle_deg
+            );
+        }
+
+        // Em modo 360°, a mesma fonte traseira (-135°) deve ativar normalmente
+        let mut eng_360 = TdoaEngine::new(sr);
+        eng_360.set_sector_180(false);
+        let s_rear = synthetic_delayed_impulse(-135.0, sr, win);
+        let est_360 = eng_360.process_with_options(
+            &s_rear[0], &s_rear[1], &s_rear[2], sr, 30.0, DoaAlgorithm::SrpPhat, None,
+        );
+        assert!(est_360.active, "Modo 360° deveria detectar som traseiro (-135°)");
     }
 }

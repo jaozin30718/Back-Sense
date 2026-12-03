@@ -417,10 +417,18 @@
       updateHeatReadout();
 
       $("tdoaAngle").textContent = `${td.angle_deg >= 0 ? "+" : ""}${td.angle_deg.toFixed(1)}°`;
-      $("tdoaDesc").textContent = td.active ? describeAngle(td.angle_deg) : "Silêncio / abaixo do piso adaptativo";
+      const blockedRear = !td.active && td.sector_180 && td.mount !== "vertical" && Math.abs(td.raw_angle_deg || 0) > 90;
+      $("tdoaDesc").textContent = td.active
+        ? describeAngle(td.angle_deg)
+        : blockedRear
+          ? `Fora do setor 180° (traseira ${Math.round(td.raw_angle_deg)}°)`
+          : "Silêncio / abaixo do piso adaptativo";
       $("tdoaConf").textContent = `${Math.round((td.confidence || 0) * 100)}%`;
       $("confFill").style.width = `${Math.round((td.confidence || 0) * 100)}%`;
-      $("tdoaMeta").textContent = `Δt12: ${Math.round(td.t12_us)} µs | Δt13: ${Math.round(td.t13_us)} µs | Δt23: ${Math.round(td.t23_us)} µs | Erro Δ: ${td.closure_err_us.toFixed(1)} µs | VAD: ${Math.round(td.adaptive_floor_rms)} RMS`;
+      const mountDesc = td.mount === "vertical" && Number.isFinite(td.elevation_deg)
+        ? ` | Elev: ${td.elevation_deg >= 0 ? "+" : ""}${td.elevation_deg.toFixed(0)}° (Vertical)`
+        : "";
+      $("tdoaMeta").textContent = `Δt12: ${Math.round(td.t12_us)} µs | Δt13: ${Math.round(td.t13_us)} µs | Δt23: ${Math.round(td.t23_us)} µs | Erro Δ: ${td.closure_err_us.toFixed(1)} µs | VAD: ${Math.round(td.adaptive_floor_rms)} RMS${mountDesc}`;
 
       if (td.active) {
         const nowMs = performance.now();
@@ -451,6 +459,8 @@
       const angleTxt = n.online ? `${n.world_angle_deg.toFixed(0)}° (L ${n.local_angle_deg.toFixed(0)}°)` : "—";
       const rssiTxt = n.rssi_dbm ? `${n.rssi_dbm} dBm` : "—";
       const p2pTxt = `P2P:${n.peers_count || 0}${n.mqtt_connected ? " • MQTT" : ""}`;
+      const zTxt = Number(n.z ?? 1.4).toFixed(1);
+      const mTxt = n.mount === "vertical" ? "Vert" : `${escapeHtml(n.mode)}°`;
       card.innerHTML = `
         <div class="nc-top">
           <span class="nc-title">
@@ -460,7 +470,7 @@
           <span class="nc-spl">${splTxt}</span>
         </div>
         <div class="nc-meta">
-          <span>(${n.x.toFixed(1)}m, ${n.y.toFixed(1)}m) • ${escapeHtml(n.mode)}°</span>
+          <span>(${n.x.toFixed(1)}, ${n.y.toFixed(1)}, ${zTxt}m) • ${mTxt}</span>
           <span>${escapeHtml(n.codec_mode || n.protocol)}</span>
         </div>
         <div class="nc-meta">
@@ -646,6 +656,8 @@
     $("spectralAdaptive").checked = !!cfg.spectral_adaptive;
     $("spectralStrength").value = cfg.spectral_strength_pct ?? 75;
     $("spectralFloor").value = cfg.spectral_floor_db ?? -22;
+    $("dereverbEnabled").checked = !!cfg.dereverb_enabled;
+    $("dereverbStrength").value = cfg.dereverb_strength_pct ?? 100;
     $("splOffsetDb").value = cfg.spl_offset_db ?? 88;
     refreshDspLabels();
   }
@@ -669,6 +681,7 @@
     $("masterGainLabel").textContent = `${mg >= 0 ? "+" : ""}${mg.toFixed(1)} dB`;
     $("spectralStrengthLabel").textContent = `${$("spectralStrength").value}%`;
     $("spectralFloorLabel").textContent = `${$("spectralFloor").value} dB`;
+    $("dereverbStrengthLabel").textContent = `${$("dereverbStrength").value}%`;
     updateHeatLegendLabels();
     updateHeatReadout();
   }
@@ -695,6 +708,8 @@
       spectral_adaptive: $("spectralAdaptive").checked,
       spectral_strength_pct: Number($("spectralStrength").value),
       spectral_floor_db: Number($("spectralFloor").value),
+      dereverb_enabled: $("dereverbEnabled").checked,
+      dereverb_strength_pct: Number($("dereverbStrength").value),
       spl_offset_db: getSplOffsetDb(),
     };
   }
@@ -1091,11 +1106,20 @@
     return Math.min(28.0, attenDb);
   }
 
-  function buildPreparedNodes(onlineNodes) {
+  function nodeEffectiveHeatSpl(nd) {
+    const off = getSplOffsetDb();
+    if (off <= 0) {
+      // Em modo dBFS (offset 0), projeta dBFS (-90..0) para a escala térmica do mapa
+      return Math.max(HEAT_AMBIENT_FLOOR_DB, Number(nd.dbfs ?? -90) + 100.0);
+    }
+    return nd.spl_db || HEAT_AMBIENT_FLOOR_DB;
+  }
+
+  function buildPreparedNodes(onlineNodes, sourceZ) {
     const out = [];
     for (let i = 0; i < onlineNodes.length; i++) {
       const nd = onlineNodes[i];
-      const excessDb = Math.max(0, (nd.spl_db || HEAT_AMBIENT_FLOOR_DB) - HEAT_AMBIENT_FLOOR_DB);
+      const excessDb = Math.max(0, nodeEffectiveHeatSpl(nd) - HEAT_AMBIENT_FLOOR_DB);
       if (excessDb <= 0.1) continue;
       let bins = null;
       let maxBinDb = -90;
@@ -1109,8 +1133,9 @@
       out.push({
         x: nd.x,
         y: nd.y,
+        dz: (nd.z ?? 1.4) - sourceZ,
         direction: nd.direction || 0,
-        is180: nd.mode === "180",
+        is180: nd.mode === "180" || nd.mount === "vertical",
         excessDb,
         bins,
         maxBinDb,
@@ -1120,7 +1145,7 @@
     return out;
   }
 
-  function updateTriHotspots(triSources, onlineNodes, sigmaNode, rw, rh) {
+  function updateTriHotspots(triSources, onlineNodes, sigmaNode, rw, rh, sourceZ) {
     const nodeById = new Map();
     for (let i = 0; i < onlineNodes.length; i++) {
       nodeById.set(onlineNodes[i].node_id, onlineNodes[i]);
@@ -1131,11 +1156,13 @@
       const na = nodeById.get(src.node_a);
       const nb = nodeById.get(src.node_b);
       if (!na || !nb) continue;
-      const dA = Math.hypot(src.x - na.x, src.y - na.y);
-      const dB = Math.hypot(src.x - nb.x, src.y - nb.y);
+      const dA = Math.hypot(src.x - na.x, src.y - na.y, (na.z ?? 1.4) - sourceZ);
+      const dB = Math.hypot(src.x - nb.x, src.y - nb.y, (nb.z ?? 1.4) - sourceZ);
       const minD = Math.min(dA, dB);
-      const closerSpl = dA <= dB ? na.spl_db : nb.spl_db;
-      const farSpl = dA <= dB ? nb.spl_db : na.spl_db;
+      const splA = nodeEffectiveHeatSpl(na);
+      const splB = nodeEffectiveHeatSpl(nb);
+      const closerSpl = dA <= dB ? splA : splB;
+      const farSpl = dA <= dB ? splB : splA;
       const spreadBoost = Math.max(0, Math.min(7.5, 6.0 * Math.log10(Math.max(1.0, 0.6 + 0.45 * minD))));
       const targetExcess = Math.max(0, 0.72 * closerSpl + 0.28 * farSpl + spreadBoost - HEAT_AMBIENT_FLOOR_DB);
       const confW = Math.max(0, Math.min(1, ((src.confidence || 0) - 0.2) / 0.6));
@@ -1241,19 +1268,21 @@
       const pn = prepNodes[i];
       const dx = xm - pn.x;
       const dy = ym - pn.y;
-      const dSq = dx * dx + dy * dy;
+      const dSqXY = dx * dx + dy * dy;
+      const dSq = dSqXY + pn.dz * pn.dz;
+      const dXY = Math.sqrt(dSqXY);
       const d = Math.sqrt(dSq);
 
       let dirDropDb = 0;
       let backAttenDb = 0;
-      if (d > 1e-4 && (pn.bins || pn.is180)) {
+      if (dXY > 1e-4 && (pn.bins || pn.is180)) {
         const worldDeg = (Math.atan2(dx, -dy) * 180) / Math.PI;
         const localDeg = wrapSignedDeg(worldDeg - pn.direction);
         if (pn.bins) {
           dirDropDb = sampleSrpDropDb(pn.bins, pn.maxBinDb, localDeg) * pn.dirScale;
         }
         if (pn.is180) {
-          const coreBlend = smoothstep(0.04, 0.22 * sigmaNode, d);
+          const coreBlend = smoothstep(0.04, 0.22 * sigmaNode, dXY);
           backAttenDb = 18.0 * smoothstep(82, 130, Math.abs(localDeg)) * coreBlend;
         }
       }
@@ -1263,8 +1292,8 @@
       const gauss = Math.exp(-dSq / (2 * sigmaEff * sigmaEff));
       if (gauss < 0.008) continue;
 
-      const occDb = hasGeometry ? computeOcclusionDb(pn.x, pn.y, xm, ym, d, walls, obstacles) : 0;
-      const dirRamp = Math.min(1, d / (0.65 * sigmaNode));
+      const occDb = hasGeometry ? computeOcclusionDb(pn.x, pn.y, xm, ym, dXY, walls, obstacles) : 0;
+      const dirRamp = Math.min(1, dXY / (0.65 * sigmaNode));
       const localExcessDb = Math.max(0, pn.excessDb - dirDropDb * 0.65 * dirRamp - backAttenDb - occDb);
       powerSum = accumulateAttenuatedPower(powerSum, localExcessDb, gauss);
     }
@@ -1328,8 +1357,9 @@
 
     // Sigma gaussiano automático proporcional ao alcance acústico do galpão (sqrt(W*H))
     const sigmaNode = Math.max(0.45, Math.min(18.0, Math.sqrt(rw * rh) * 0.36));
-    const prepNodes = buildPreparedNodes(onlineNodes);
-    const prepTri = updateTriHotspots(triSources, onlineNodes, sigmaNode, rw, rh);
+    const sourceZ = Number(wh.source_z ?? 1.4);
+    const prepNodes = buildPreparedNodes(onlineNodes, sourceZ);
+    const prepTri = updateTriHotspots(triSources, onlineNodes, sigmaNode, rw, rh, sourceZ);
 
     for (let gy = 0; gy < gh; gy++) {
       const ym = ((gy + 0.5) / gh) * rh;
@@ -1491,9 +1521,10 @@
 
       // Campo de visão / orientação do nó
       const dirRad = ((n.direction - 90) * Math.PI) / 180;
+      const isFrontOnly = n.mode === "180" || n.mount === "vertical";
       ctx.save();
       ctx.beginPath();
-      if (n.mode === "180") {
+      if (isFrontOnly) {
         ctx.moveTo(nx, ny);
         ctx.arc(nx, ny, 24, dirRad - Math.PI / 2, dirRad + Math.PI / 2);
         ctx.closePath();
@@ -1505,10 +1536,22 @@
       ctx.strokeStyle = n.online ? color : "#475569";
       ctx.lineWidth = 1.2;
       ctx.stroke();
+
+      // Barra indicando PCB montada em pé (Vertical)
+      if (n.mount === "vertical") {
+        const pxVec = -Math.sin(dirRad);
+        const pyVec = Math.cos(dirRad);
+        ctx.beginPath();
+        ctx.moveTo(nx - 11 * pxVec, ny - 11 * pyVec);
+        ctx.lineTo(nx + 11 * pxVec, ny + 11 * pyVec);
+        ctx.strokeStyle = n.online ? "#f8fafc" : "#64748b";
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+      }
       ctx.restore();
 
-      // Raio DoA Mundo (0° = cima / -Y, +90° = direita / +X)
-      if (showRays && n.online && n.active) {
+      // Raio DoA Mundo (0° = cima / -Y, +90° = direita / +X); bloqueia raios traseiros em modo 180°/Vertical
+      if (showRays && n.online && n.active && (!isFrontOnly || Math.abs(n.local_angle_deg || 0) <= 95)) {
         const wRad = ((n.world_angle_deg - 90) * Math.PI) / 180;
         const ex = wx(n.x + rayLen * Math.cos(wRad));
         const ey = wy(n.y + rayLen * Math.sin(wRad));
@@ -1654,6 +1697,23 @@
     ctx.moveTo(cx, cy - radius);
     ctx.lineTo(cx, cy + radius);
     ctx.stroke();
+
+    // Sombreia metade traseira do radar quando o nó selecionado opera em 180° ou montagem Vertical
+    const selTd = latestTelemetry && latestTelemetry.tdoa;
+    if (selTd && (selTd.sector_180 || selTd.mount === "vertical")) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, radius, 0, Math.PI, false);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(8, 12, 20, 0.55)";
+      ctx.fill();
+      ctx.font = "10px monospace";
+      ctx.fillStyle = "rgba(148, 163, 184, 0.7)";
+      ctx.textAlign = "center";
+      ctx.fillText("Zona ignorada (180° frontal)", cx, cy + radius * 0.62);
+      ctx.restore();
+    }
 
     ctx.font = "bold 11px sans-serif";
     ctx.textAlign = "center";
@@ -1936,7 +1996,9 @@
     const history = rep.history || [];
 
     if (summary.length) {
-      const avgLeq = summary.reduce((a, s) => a + s.avg_leq, 0) / summary.length;
+      const avgPower = summary.reduce((a, s) => a + Math.pow(10, Math.max(0, s.avg_leq) / 10), 0) / summary.length;
+      const avgLeq = 10 * Math.log10(Math.max(1e-12, avgPower));
+      const maxNodeLeq = summary.reduce((a, s) => Math.max(a, s.avg_leq), 0);
       const maxPeak = summary.reduce((a, s) => Math.max(a, s.max_peak), 0);
       const dose8h = avgLeq > 1 ? 100 * Math.pow(2, (avgLeq - 85) / 5) : 0;
       const expMin = avgLeq >= 80 ? Math.min(1440, 480 * Math.pow(2, (85 - avgLeq) / 5)) : null;
@@ -1946,8 +2008,10 @@
       $("repDose8h").className = dose8h >= 100 ? "nr15-critical" : dose8h >= 50 ? "nr15-warning" : "nr15-normal";
       $("repMaxExposure").textContent = formatExposureTime(expMin);
       $("repMaxExposure").className = avgLeq >= 85 ? "nr15-critical" : avgLeq >= 82 ? "nr15-warning" : "nr15-normal";
-      $("repCompliance").textContent = maxPeak < 85 ? "CONFORME" : "ACIMA NR-15";
-      $("repCompliance").className = maxPeak < 85 ? "nr15-normal" : "nr15-critical";
+      const exceeded = dose8h >= 100 || maxNodeLeq >= 85 || maxPeak >= 115;
+      const warning = !exceeded && (maxNodeLeq >= 82 || dose8h >= 50);
+      $("repCompliance").textContent = exceeded ? "ACIMA NR-15" : warning ? "NÍVEL DE AÇÃO" : "CONFORME";
+      $("repCompliance").className = exceeded ? "nr15-critical" : warning ? "nr15-warning" : "nr15-normal";
     } else {
       $("repAvgLeq").textContent = "— dB(A)";
       $("repMaxPeak").textContent = "— dB(A)";
@@ -2215,6 +2279,7 @@
       "agcEnabled", "agcTarget", "agcMaxGain",
       "masterGain", "limiterEnabled",
       "spectralEnabled", "spectralAdaptive", "spectralStrength", "spectralFloor",
+      "dereverbEnabled", "dereverbStrength",
       "splOffsetDb",
     ].forEach((id) => {
       $(id).addEventListener("input", onDspInput);
@@ -2236,6 +2301,8 @@
         spectral_adaptive: false,
         spectral_strength_pct: 75,
         spectral_floor_db: -22,
+        dereverb_enabled: false,
+        dereverb_strength_pct: 100,
         noise_gate_enabled: false,
         noise_gate_threshold_db: -48,
         agc_enabled: true,

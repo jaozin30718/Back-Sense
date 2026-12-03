@@ -53,4 +53,8 @@ app/local.properties
 # Memória local de contexto de agente
 MEMORY.md
 
+# Binários gerados no pacote portátil de pendrive
+BackSense_Pendrive/bin/
+BackSense_Pendrive/*.apk
+
 

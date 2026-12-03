@@ -3,6 +3,7 @@
 
 use rusqlite::{params, Connection};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -41,21 +42,53 @@ pub struct ReportsData {
     pub summary: Vec<NodeSummaryRow>,
 }
 
-pub fn now_local_datetime() -> String {
+/// Retorna `(ano, mes, dia, hora, min, seg)` locais em Unix (ou UTC em outros SOs sem `libc`).
+pub fn local_ymdhms() -> (i32, u32, u32, u32, u32, u32) {
+    #[cfg(unix)]
     unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
-        format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        return (
             tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min,
-            tm.tm_sec
-        )
+            (tm.tm_mon + 1) as u32,
+            tm.tm_mday as u32,
+            tm.tm_hour as u32,
+            tm.tm_min as u32,
+            tm.tm_sec as u32,
+        );
     }
+
+    #[cfg(not(unix))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let days = secs.div_euclid(86_400);
+        let rem = secs.rem_euclid(86_400) as u32;
+        let hour = rem / 3600;
+        let min = (rem % 3600) / 60;
+        let sec = rem % 60;
+
+        // Algoritmo civil de Howard Hinnant a partir de dias desde 1970-01-01
+        let z = days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = (yoe as i64) + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+        let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+        let year = (y + if m <= 2 { 1 } else { 0 }) as i32;
+        (year, m, d, hour, min, sec)
+    }
+}
+
+pub fn now_local_datetime() -> String {
+    let (y, m, d, hh, mm, ss) = local_ymdhms();
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, hh, mm, ss)
 }
 
 pub struct NoiseDatabase {
@@ -151,31 +184,51 @@ impl NoiseDatabase {
             };
         };
 
-        let mut history = Vec::new();
+        let mut history_groups: BTreeMap<(String, String), (Vec<f64>, f64, i64)> = BTreeMap::new();
+        let mut summary_groups: BTreeMap<String, (Vec<f64>, f64, i64)> = BTreeMap::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT strftime(?1, timestamp) AS time_label, node_id,
-                    ROUND(AVG(leq), 1) AS leq,
-                    ROUND(MAX(peak), 1) AS peak,
-                    COALESCE(SUM(events_count), 0) AS events
+            "SELECT strftime(?1, timestamp) AS time_label, node_id, leq, peak, events_count
              FROM measurements
              WHERE timestamp >= datetime('now', 'localtime', ?2)
-             GROUP BY time_label, node_id
-             ORDER BY time_label ASC, node_id ASC",
+             ORDER BY timestamp ASC, node_id ASC",
         ) {
             if let Ok(rows) = stmt.query_map(params![time_fmt, days_mod], |row| {
-                Ok(MeasurementRow {
-                    time_label: row.get::<_, String>(0)?,
-                    node_id: row.get::<_, String>(1)?,
-                    leq: row.get::<_, f64>(2)?,
-                    peak: row.get::<_, f64>(3)?,
-                    events: row.get::<_, i64>(4)?,
-                })
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
             }) {
-                for r in rows.flatten() {
-                    history.push(r);
+                for (time_label, node_id, leq, peak, events) in rows.flatten() {
+                    let h = history_groups
+                        .entry((time_label, node_id.clone()))
+                        .or_insert_with(|| (Vec::new(), 0.0, 0));
+                    h.0.push(leq);
+                    h.1 = h.1.max(peak);
+                    h.2 += events;
+
+                    let s = summary_groups
+                        .entry(node_id)
+                        .or_insert_with(|| (Vec::new(), 0.0, 0));
+                    s.0.push(leq);
+                    s.1 = s.1.max(peak);
+                    s.2 += events;
                 }
             }
         }
+
+        let history: Vec<MeasurementRow> = history_groups
+            .into_iter()
+            .map(|((time_label, node_id), (leqs, peak, events))| MeasurementRow {
+                time_label,
+                node_id,
+                leq: (energy_leq_db(&leqs) * 10.0).round() / 10.0,
+                peak: (peak * 10.0).round() / 10.0,
+                events,
+            })
+            .collect();
 
         let mut alerts = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
@@ -200,27 +253,15 @@ impl NoiseDatabase {
             }
         }
 
-        let mut summary = Vec::new();
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT node_id, ROUND(AVG(leq), 1), ROUND(MAX(peak), 1), COALESCE(SUM(events_count), 0)
-             FROM measurements
-             WHERE timestamp >= datetime('now', 'localtime', ?1)
-             GROUP BY node_id
-             ORDER BY node_id ASC",
-        ) {
-            if let Ok(rows) = stmt.query_map(params![days_mod], |row| {
-                Ok(NodeSummaryRow {
-                    node_id: row.get::<_, String>(0)?,
-                    avg_leq: row.get::<_, f64>(1)?,
-                    max_peak: row.get::<_, f64>(2)?,
-                    total_events: row.get::<_, i64>(3)?,
-                })
-            }) {
-                for r in rows.flatten() {
-                    summary.push(r);
-                }
-            }
-        }
+        let summary: Vec<NodeSummaryRow> = summary_groups
+            .into_iter()
+            .map(|(node_id, (leqs, peak, total_events))| NodeSummaryRow {
+                node_id,
+                avg_leq: (energy_leq_db(&leqs) * 10.0).round() / 10.0,
+                max_peak: (peak * 10.0).round() / 10.0,
+                total_events,
+            })
+            .collect();
 
         ReportsData {
             period: clean_period.to_string(),
@@ -348,6 +389,23 @@ mod tests {
         assert_eq!(format_exposure_duration(480.0), "8h 00m");
         assert_eq!(format_exposure_duration(240.0), "4h 00m");
         assert_eq!(format_exposure_duration(7.5), "7m 30s");
+    }
+
+    #[test]
+    fn test_reports_use_logarithmic_energy_leq() {
+        let db = NoiseDatabase::open_in_memory().expect("open_in_memory");
+        db.save_aggregation("Nó A", 70.0, 75.0, 1);
+        db.save_aggregation("Nó A", 90.0, 95.0, 2);
+
+        let rep = db.get_reports("daily");
+        assert_eq!(rep.summary.len(), 1);
+        // Média energética de 70 dB e 90 dB é ~87.0 dB (aritmética seria 80.0)
+        assert!(
+            (rep.summary[0].avg_leq - 87.0).abs() <= 0.2,
+            "avg_leq deveria ser ~87.0 dB, obteve {}",
+            rep.summary[0].avg_leq
+        );
+        assert_eq!(rep.summary[0].total_events, 3);
     }
 }
 

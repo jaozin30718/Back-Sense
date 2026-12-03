@@ -6,6 +6,7 @@
 //! - Servidor Web Axum + WebSockets (`/ws/telemetry`, `/ws/audio`)
 
 mod db;
+mod dereverb;
 mod dsp;
 mod mqtt;
 mod profiles;
@@ -42,17 +43,17 @@ use dsp::{AudioDspEngine, DspConfig, DspMetrics, SpectrumAnalyzer};
 use mqtt::{spawn_mqtt_services, MqttAppEvent, MqttBrokerState, MqttTelemetrySnapshot};
 use profiles::{is_safe_profile_filename, AudioProfile, AudioProfileInfo, ProfileStore};
 use protocol::{
-    build_bscm_bytes, build_bsnk_bytes, list_serial_ports, run_ptp_server,
-    run_serial_source_blocking, run_simulator_source, run_udp_source, AudioPacket,
-    InboundDatagram, InboundFrame, InputKind, NetworkStats, RemoteOpcode, SequenceTracker,
-    SimSignalType, SourceConfig, TrackerOutput,
+    build_bscm_bytes, build_bsnk_bytes, detect_lan_ipv4, list_serial_ports, run_ptp_server,
+    run_serial_source_blocking, run_server_beacon, run_simulator_source, run_udp_source,
+    AudioPacket, InboundDatagram, InboundFrame, InputKind, NetworkStats, RemoteOpcode,
+    SequenceTracker, SimSignalType, SourceConfig, TrackerOutput, BSSR_DISCOVERY_PORT,
 };
 use recorder::{is_safe_wav_filename, LocalAplayOutput, RecordingFileInfo, RecordingStatus, WavRecorder};
 use room::{
     normalize_node_id, wrap_deg_360, ActiveNodeRay, NodePlacement, RoomConfig,
     TriangulatedSource, TriangulationTracker,
 };
-use tdoa::{DoaAlgorithm, TdoaEngine, TdoaEstimate};
+use tdoa::{ArrayMount, DoaAlgorithm, TdoaEngine, TdoaEstimate};
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 struct MicMetrics {
@@ -78,6 +79,8 @@ struct NodeTelemetry {
     loss_pct: f64,
     x: f64,
     y: f64,
+    z: f64,
+    mount: ArrayMount,
     mode: String,
     direction: f64,
     rms: f64,
@@ -88,6 +91,7 @@ struct NodeTelemetry {
     band_db: [f64; 3],
     local_angle_deg: f64,
     world_angle_deg: f64,
+    elevation_deg: f64,
     confidence: f64,
     srp_contrast: f64,
     active: bool,
@@ -115,8 +119,11 @@ struct Nr15Summary {
 #[derive(Debug, Clone, Serialize)]
 struct TdoaTelemetry {
     algorithm: DoaAlgorithm,
+    mount: ArrayMount,
+    sector_180: bool,
     angle_deg: f64,
     raw_angle_deg: f64,
+    elevation_deg: f64,
     t12_us: f64,
     t13_us: f64,
     t23_us: f64,
@@ -221,6 +228,18 @@ impl ActiveSourceTask {
     }
 }
 
+#[derive(Debug, Clone)]
+struct MqttNodeStatus {
+    updated_at: Instant,
+    online: bool,
+    paused: Option<bool>,
+    codec_adpcm: Option<bool>,
+    gain_db: Option<i8>,
+    rssi_dbm: Option<i8>,
+    peers_count: Option<u8>,
+    led_blinking: Option<bool>,
+}
+
 struct AppState {
     room_path: PathBuf,
     room_config: Arc<RwLock<RoomConfig>>,
@@ -237,6 +256,7 @@ struct AppState {
     nack_tx: Mutex<Option<mpsc::Sender<(std::net::SocketAddr, Vec<u8>)>>>,
     node_peers: RwLock<BTreeMap<String, std::net::SocketAddr>>,
     mqtt_nodes_online: RwLock<BTreeMap<String, Instant>>,
+    mqtt_nodes_status: RwLock<BTreeMap<String, MqttNodeStatus>>,
     mqtt: Arc<MqttBrokerState>,
     remote_cmd_seq: AtomicU32,
     active_source: Mutex<Option<ActiveSourceTask>>,
@@ -898,7 +918,23 @@ fn process_ordered_node_packet(
         rt.plc_cooldown_samples = rt.plc_cooldown_samples.saturating_sub(p.m1.len());
     }
 
-    let noise_bins = sel_pipe.dsp_engine.normalized_noise_bins();
+    let (node_mount, node_is_180) = state
+        .room_config
+        .read()
+        .unwrap()
+        .nodes
+        .get(nid)
+        .map(|p| (p.mount, p.mode == "180"))
+        .unwrap_or((ArrayMount::Horizontal, false));
+    rt.tdoa.set_mount(node_mount);
+    rt.tdoa.set_sector_180(node_is_180);
+
+    // Usa o perfil de ruído capturado apenas no nó selecionado para não aplicar espectro de outro ambiente/ganho aos demais
+    let noise_bins = if nid == cur_selected {
+        sel_pipe.dsp_engine.normalized_noise_bins()
+    } else {
+        None
+    };
     if rt.mics_rings[0].len() >= 1024 && !p.is_plc && rt.plc_cooldown_samples == 0 {
         let v1: Vec<f32> = rt.mics_rings[0].iter().copied().collect();
         let v2: Vec<f32> = rt.mics_rings[1].iter().copied().collect();
@@ -1118,6 +1154,8 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Inb
                             NodePlacement {
                                 x: px,
                                 y: py,
+                                z: 1.4,
+                                mount: ArrayMount::Horizontal,
                                 mode: "360".to_string(),
                                 direction: 0.0,
                             },
@@ -1222,14 +1260,26 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Inb
             let mut node_list = Vec::with_capacity(all_ids.len());
             let mut active_rays = Vec::new();
             let mut online_spls = Vec::new();
+            let mqtt_online_map = state.mqtt_nodes_online.read().unwrap().clone();
+            let mqtt_status_map = state.mqtt_nodes_status.read().unwrap().clone();
 
             for nid in all_ids {
                 let placement = room.nodes.get(&nid).cloned().unwrap_or(NodePlacement {
                     x: room.warehouse.width * 0.5,
                     y: room.warehouse.height * 0.5,
+                    z: 1.4,
+                    mount: ArrayMount::Horizontal,
                     mode: "360".to_string(),
                     direction: 0.0,
                 });
+
+                let mqtt_connected = mqtt_online_map
+                    .get(&nid)
+                    .map(|t| now.duration_since(*t) < Duration::from_secs(12))
+                    .unwrap_or(false);
+                let mqtt_st = mqtt_status_map
+                    .get(&nid)
+                    .filter(|s| now.duration_since(s.updated_at) < Duration::from_secs(12));
 
                 if let Some(rt) = nodes_rt.get(&nid) {
                     let stats = rt.tracker.stats(now);
@@ -1237,29 +1287,72 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Inb
                         .last_status_at
                         .map(|t| now.duration_since(t) < Duration::from_secs(3))
                         .unwrap_or(false);
-                    let mqtt_connected = state
-                        .mqtt_nodes_online
-                        .read()
-                        .unwrap()
-                        .get(&nid)
-                        .map(|t| now.duration_since(*t) < Duration::from_secs(12))
+                    let use_mqtt_st = mqtt_st
+                        .map(|ms| {
+                            rt.last_status_at
+                                .map(|ls| ms.updated_at > ls)
+                                .unwrap_or(true)
+                        })
                         .unwrap_or(false);
+                    let eff_paused = if use_mqtt_st {
+                        mqtt_st.and_then(|ms| ms.paused).unwrap_or(rt.paused)
+                    } else {
+                        rt.paused
+                    };
+                    let eff_gain = if use_mqtt_st {
+                        mqtt_st.and_then(|ms| ms.gain_db).unwrap_or(rt.gain_db)
+                    } else {
+                        rt.gain_db
+                    };
+                    let eff_rssi = if use_mqtt_st {
+                        mqtt_st.and_then(|ms| ms.rssi_dbm).unwrap_or(rt.rssi_dbm)
+                    } else {
+                        rt.rssi_dbm
+                    };
+                    let eff_peers = if use_mqtt_st {
+                        mqtt_st.and_then(|ms| ms.peers_count).unwrap_or(rt.peers_count)
+                    } else {
+                        rt.peers_count
+                    };
+                    let eff_led = if use_mqtt_st {
+                        mqtt_st.and_then(|ms| ms.led_blinking).unwrap_or(rt.led_blinking)
+                    } else {
+                        rt.led_blinking
+                    };
+
                     let online = stats.connected || status_recent || mqtt_connected;
-                    let codec_mode = if status_recent {
+                    let codec_mode = if use_mqtt_st {
+                        match mqtt_st.and_then(|ms| ms.codec_adpcm) {
+                            Some(true) => "DET5".to_string(),
+                            Some(false) => "DET4".to_string(),
+                            None if status_recent => {
+                                if rt.codec_adpcm { "DET5".to_string() } else { "DET4".to_string() }
+                            }
+                            None => stats.protocol.clone(),
+                        }
+                    } else if status_recent {
                         if rt.codec_adpcm { "DET5".to_string() } else { "DET4".to_string() }
                     } else {
                         stats.protocol.clone()
                     };
                     let local_deg = rt.last_tdoa.angle_deg;
                     let world_deg = wrap_deg_360(local_deg + placement.direction);
+                    let in_fov = if placement.mode == "180" || placement.mount == ArrayMount::Vertical {
+                        local_deg.abs() <= 95.0
+                    } else {
+                        true
+                    };
+                    let node_active = online && !eff_paused && rt.last_tdoa.active && in_fov;
                     if online {
-                        if stats.connected && !rt.paused {
+                        if stats.connected && !eff_paused {
                             online_spls.push(rt.spl_db);
-                            if rt.last_tdoa.active {
+                            if node_active {
                                 active_rays.push(ActiveNodeRay {
                                     node_id: nid.clone(),
                                     x: placement.x,
                                     y: placement.y,
+                                    z: placement.z,
+                                    mount: placement.mount,
                                     world_deg,
                                     local_deg,
                                     mode: placement.mode.clone(),
@@ -1280,6 +1373,8 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Inb
                         loss_pct: stats.loss_pct,
                         x: placement.x,
                         y: placement.y,
+                        z: placement.z,
+                        mount: placement.mount,
                         mode: placement.mode,
                         direction: placement.direction,
                         rms: rt.rms,
@@ -1290,15 +1385,16 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Inb
                         band_db: rt.band_db,
                         local_angle_deg: local_deg,
                         world_angle_deg: world_deg,
+                        elevation_deg: rt.last_tdoa.elevation_deg,
                         confidence: rt.last_tdoa.confidence,
                         srp_contrast: rt.last_tdoa.srp_contrast,
-                        active: online && !rt.paused && rt.last_tdoa.active,
-                        paused: rt.paused,
+                        active: node_active,
+                        paused: eff_paused,
                         codec_mode,
-                        gain_db: rt.gain_db,
-                        rssi_dbm: rt.rssi_dbm,
-                        peers_count: rt.peers_count,
-                        led_blinking: rt.led_blinking,
+                        gain_db: eff_gain,
+                        rssi_dbm: eff_rssi,
+                        peers_count: eff_peers,
+                        led_blinking: eff_led,
                         mqtt_connected,
                         srp_energy_db: if online {
                             rt.last_tdoa.srp_energy_db.clone()
@@ -1307,13 +1403,11 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Inb
                         },
                     });
                 } else {
-                    let mqtt_connected = state
-                        .mqtt_nodes_online
-                        .read()
-                        .unwrap()
-                        .get(&nid)
-                        .map(|t| now.duration_since(*t) < Duration::from_secs(12))
-                        .unwrap_or(false);
+                    let codec_mode = match mqtt_st.and_then(|ms| ms.codec_adpcm) {
+                        Some(true) => "DET5".to_string(),
+                        Some(false) => "DET4".to_string(),
+                        None => "—".to_string(),
+                    };
                     node_list.push(NodeTelemetry {
                         node_id: nid,
                         online: mqtt_connected,
@@ -1323,6 +1417,8 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Inb
                         loss_pct: 0.0,
                         x: placement.x,
                         y: placement.y,
+                        z: placement.z,
+                        mount: placement.mount,
                         mode: placement.mode,
                         direction: placement.direction,
                         rms: 0.0,
@@ -1333,15 +1429,16 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Inb
                         band_db: [-90.0; 3],
                         local_angle_deg: 0.0,
                         world_angle_deg: placement.direction,
+                        elevation_deg: 0.0,
                         confidence: 0.0,
                         srp_contrast: 0.0,
                         active: false,
-                        paused: false,
-                        codec_mode: "—".to_string(),
-                        gain_db: 9,
-                        rssi_dbm: 0,
-                        peers_count: 0,
-                        led_blinking: false,
+                        paused: mqtt_st.and_then(|ms| ms.paused).unwrap_or(false),
+                        codec_mode,
+                        gain_db: mqtt_st.and_then(|ms| ms.gain_db).unwrap_or(9),
+                        rssi_dbm: mqtt_st.and_then(|ms| ms.rssi_dbm).unwrap_or(0),
+                        peers_count: mqtt_st.and_then(|ms| ms.peers_count).unwrap_or(0),
+                        led_blinking: mqtt_st.and_then(|ms| ms.led_blinking).unwrap_or(false),
                         mqtt_connected,
                         srp_energy_db: Vec::new(),
                     });
@@ -1421,8 +1518,11 @@ async fn run_audio_pipeline(state: Arc<AppState>, mut pkt_rx: mpsc::Receiver<Inb
                 dsp_metrics: sel_pipe.last_dsp_metrics,
                 tdoa: TdoaTelemetry {
                     algorithm: sel_tdoa.algorithm,
+                    mount: sel_tdoa.mount,
+                    sector_180: sel_tdoa.sector_180,
                     angle_deg: sel_tdoa.angle_deg,
                     raw_angle_deg: sel_tdoa.raw_angle_deg,
+                    elevation_deg: sel_tdoa.elevation_deg,
                     t12_us: sel_tdoa.t12_us,
                     t13_us: sel_tdoa.t13_us,
                     t23_us: sel_tdoa.t23_us,
@@ -1917,7 +2017,7 @@ fn dispatch_remote_control(
     action: &str,
     value: i32,
 ) -> usize {
-    dispatch_remote_control_inner(state, target_node, action, value, true)
+    dispatch_remote_control_inner(state, target_node, action, value, None, true)
 }
 
 fn dispatch_remote_control_inner(
@@ -1925,6 +2025,7 @@ fn dispatch_remote_control_inner(
     target_node: &str,
     action: &str,
     value: i32,
+    override_cmd_seq: Option<u32>,
     publish_mqtt: bool,
 ) -> usize {
     let act_norm = action.trim().to_ascii_lowercase();
@@ -1941,7 +2042,11 @@ fn dispatch_remote_control_inner(
         _ => return 0,
     };
 
-    let cmd_seq = state.remote_cmd_seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    // Preserva cmd_seq quando originado via MQTT para que o ESP32 deduplice sem executar duas vezes
+    let cmd_seq = override_cmd_seq
+        .filter(|&s| s > 0)
+        .unwrap_or_else(|| state.remote_cmd_seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1));
+    let from_mqtt_without_seq = !publish_mqtt && override_cmd_seq.is_none();
     let is_all = target_node.trim().is_empty()
         || target_node.trim() == "*"
         || target_node.eq_ignore_ascii_case("ALL")
@@ -1951,9 +2056,45 @@ fn dispatch_remote_control_inner(
     let mut sent = 0usize;
     if let Some(ntx) = state.nack_tx.lock().unwrap().clone() {
         let peers_map = state.node_peers.read().unwrap().clone();
+        let mqtt_online = if from_mqtt_without_seq {
+            let now = Instant::now();
+            state
+                .mqtt_nodes_online
+                .read()
+                .unwrap()
+                .iter()
+                .filter(|(_, ts)| now.duration_since(**ts) < Duration::from_secs(12))
+                .map(|(k, _)| k.clone())
+                .collect::<std::collections::BTreeSet<String>>()
+        } else {
+            std::collections::BTreeSet::new()
+        };
         let bytes = build_bscm_bytes(target_label, opcode, param, propagate_p2p, cmd_seq).to_vec();
 
-        if propagate_p2p {
+        if from_mqtt_without_seq {
+            // MQTT sem cmd_seq já foi entregue aos nós MQTT; envia UDP só para nós UDP sem MQTT ativo
+            let non_mqtt_bytes = if propagate_p2p {
+                build_bscm_bytes(target_label, opcode, param, false, cmd_seq).to_vec()
+            } else {
+                bytes
+            };
+            if is_all || propagate_p2p {
+                for (nid, addr) in &peers_map {
+                    if !mqtt_online.contains(nid) && ntx.try_send((*addr, non_mqtt_bytes.clone())).is_ok() {
+                        sent += 1;
+                    }
+                }
+            } else {
+                let norm = normalize_node_id(target_node);
+                if !mqtt_online.contains(&norm) {
+                    if let Some(addr) = peers_map.get(&norm) {
+                        if ntx.try_send((*addr, non_mqtt_bytes)).is_ok() {
+                            sent = 1;
+                        }
+                    }
+                }
+            }
+        } else if propagate_p2p {
             // Envia apenas para um nó inicial; o ESP32 propaga via P2P UDP :5008 aos outros ESPs
             if let Some((_, addr)) = peers_map.iter().next() {
                 if ntx.try_send((*addr, bytes)).is_ok() {
@@ -2043,13 +2184,28 @@ async fn run_mqtt_inbound_handler(
                 let kind = parts[1];
                 if kind == "status" || kind == "lwt" {
                     let norm_id = normalize_node_id(key);
-                    let is_offline = ev.payload.contains("\"online\":false")
-                        || ev.payload.trim().eq_ignore_ascii_case("offline");
-                    let mut online_map = state.mqtt_nodes_online.write().unwrap();
+                    let parsed_st = parse_mqtt_node_status(&ev.payload);
+                    let is_offline = parsed_st
+                        .as_ref()
+                        .map(|s| !s.online)
+                        .unwrap_or_else(|| {
+                            ev.payload.contains("\"online\":false")
+                                || ev.payload.trim().eq_ignore_ascii_case("offline")
+                        });
+                    let now = Instant::now();
+                    {
+                        let mut online_map = state.mqtt_nodes_online.write().unwrap();
+                        if is_offline {
+                            online_map.remove(&norm_id);
+                        } else {
+                            online_map.insert(norm_id.clone(), now);
+                        }
+                    }
+                    let mut st_map = state.mqtt_nodes_status.write().unwrap();
                     if is_offline {
-                        online_map.remove(&norm_id);
-                    } else {
-                        online_map.insert(norm_id, Instant::now());
+                        st_map.remove(&norm_id);
+                    } else if let Some(st) = parsed_st {
+                        st_map.insert(norm_id, st);
                     }
                     continue;
                 }
@@ -2059,14 +2215,21 @@ async fn run_mqtt_inbound_handler(
                     } else {
                         normalize_node_id(key)
                     };
-                    if let Some((action, value)) = parse_mqtt_cmd_payload(&ev.payload) {
-                        let _ = dispatch_remote_control_inner(&state, &target, &action, value, false);
+                    if let Some((action, value, cmd_seq_opt)) = parse_mqtt_cmd_payload(&ev.payload) {
+                        let _ = dispatch_remote_control_inner(
+                            &state,
+                            &target,
+                            &action,
+                            value,
+                            cmd_seq_opt,
+                            false,
+                        );
                     }
                     continue;
                 }
             }
         } else if topic == "backsense/p2p/cmd" {
-            if let Some((action, value)) = parse_mqtt_cmd_payload(&ev.payload) {
+            if let Some((action, value, cmd_seq_opt)) = parse_mqtt_cmd_payload(&ev.payload) {
                 let p2p_act = match action.as_str() {
                     "blink" => "p2p_sync_blink".to_string(),
                     "pause" => "p2p_sync_pause".to_string(),
@@ -2080,13 +2243,71 @@ async fn run_mqtt_inbound_handler(
                 } else {
                     value
                 };
-                let _ = dispatch_remote_control_inner(&state, "ALL", &p2p_act, val, false);
+                let _ = dispatch_remote_control_inner(
+                    &state,
+                    "ALL",
+                    &p2p_act,
+                    val,
+                    cmd_seq_opt,
+                    false,
+                );
             }
         }
     }
 }
 
-fn parse_mqtt_cmd_payload(raw: &str) -> Option<(String, i32)> {
+fn parse_mqtt_node_status(raw: &str) -> Option<MqttNodeStatus> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("offline") {
+        return Some(MqttNodeStatus {
+            updated_at: Instant::now(),
+            online: false,
+            paused: None,
+            codec_adpcm: None,
+            gain_db: None,
+            rssi_dbm: None,
+            peers_count: None,
+            led_blinking: None,
+        });
+    }
+    let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let online = v.get("online").and_then(|x| x.as_bool()).unwrap_or(true);
+    let paused = v.get("paused").and_then(|x| x.as_bool());
+    let codec_adpcm = v.get("codec").and_then(|x| x.as_str()).and_then(|c| {
+        if c.eq_ignore_ascii_case("DET5") {
+            Some(true)
+        } else if c.eq_ignore_ascii_case("DET4") {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    let gain_db = v
+        .get("gain_db")
+        .and_then(|x| x.as_i64())
+        .map(|g| g.clamp(-6, 18) as i8);
+    let rssi_dbm = v
+        .get("rssi")
+        .and_then(|x| x.as_i64())
+        .map(|r| r.clamp(-127, 0) as i8);
+    let peers_count = v
+        .get("peers")
+        .and_then(|x| x.as_u64())
+        .map(|p| p.min(255) as u8);
+    let led_blinking = v.get("led").and_then(|x| x.as_bool());
+    Some(MqttNodeStatus {
+        updated_at: Instant::now(),
+        online,
+        paused,
+        codec_adpcm,
+        gain_db,
+        rssi_dbm,
+        peers_count,
+        led_blinking,
+    })
+}
+
+fn parse_mqtt_cmd_payload(raw: &str) -> Option<(String, i32, Option<u32>)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -2095,11 +2316,16 @@ fn parse_mqtt_cmd_payload(raw: &str) -> Option<(String, i32)> {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
             let act = v.get("action")?.as_str()?.trim().to_string();
             let val = v.get("value").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
-            return Some((act, val));
+            let cmd_seq = v
+                .get("cmd_seq")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| n > 0);
+            return Some((act, val, cmd_seq));
         }
         return None;
     }
-    Some((trimmed.to_string(), 0))
+    Some((trimmed.to_string(), 0, None))
 }
 
 #[derive(Deserialize)]
@@ -2309,6 +2535,7 @@ async fn main() {
         nack_tx: Mutex::new(None),
         node_peers: RwLock::new(BTreeMap::new()),
         mqtt_nodes_online: RwLock::new(BTreeMap::new()),
+        mqtt_nodes_status: RwLock::new(BTreeMap::new()),
         mqtt: Arc::clone(&mqtt_state),
         remote_cmd_seq: AtomicU32::new(0),
         active_source: Mutex::new(None),
@@ -2319,7 +2546,17 @@ async fn main() {
         flush_reports_req: AtomicBool::new(false),
     });
 
+    let beacon_udp_port = cli.source_cfg.udp_port;
+    let beacon_mqtt_port = cli.mqtt_port;
+    let beacon_web_port = cli.web_port;
+
     state.switch_source(cli.source_cfg);
+
+    let beacon_stop = Arc::new(AtomicBool::new(false));
+    let beacon_stop_bg = Arc::clone(&beacon_stop);
+    tokio::spawn(async move {
+        run_server_beacon(beacon_udp_port, beacon_mqtt_port, beacon_web_port, beacon_stop_bg).await;
+    });
 
     let mqtt_in_state = Arc::clone(&state);
     tokio::spawn(async move {
@@ -2362,6 +2599,14 @@ async fn main() {
     println!("====================================================================");
     println!("  BACKSENSE v2.0 — MONITORAMENTO MULTI-NÓ + DSP RUST");
     println!("  Interface Web:  http://localhost:{}", cli.web_port);
+    if let Some(lan_ip) = detect_lan_ipv4() {
+        println!("  Acesso na Rede: http://{}:{}", lan_ip, cli.web_port);
+    }
+    println!(
+        "  Auto-IP ESP32:  UDP broadcast :{} (BSSR)",
+        BSSR_DISCOVERY_PORT
+    );
+    println!("  Broker MQTT:    0.0.0.0:{}", cli.mqtt_port);
     println!("  Banco SQLite:   {}", db_path.display());
     println!("  Mapa Galpão:    {}", room_path.display());
     println!("  Gravações WAV:  {}", recordings_dir.display());
@@ -2376,6 +2621,7 @@ async fn main() {
         .await
         .unwrap();
 
+    beacon_stop.store(true, Ordering::Relaxed);
     if let Some(mut task) = state.active_source.lock().unwrap().take() {
         task.stop();
     }

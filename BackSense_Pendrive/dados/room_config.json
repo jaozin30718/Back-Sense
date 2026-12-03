@@ -1,0 +1,27 @@
+{
+  "warehouse": {
+    "width": 4.0,
+    "height": 3.0,
+    "source_z": 1.4,
+    "obstacles": [],
+    "walls": []
+  },
+  "nodes": {
+    "Nó A": {
+      "x": 2.5,
+      "y": 0.5,
+      "z": 1.4,
+      "mount": "horizontal",
+      "mode": "180",
+      "direction": 180.0
+    },
+    "Nó B": {
+      "x": 2.0,
+      "y": 0.5,
+      "z": 1.4,
+      "mount": "horizontal",
+      "mode": "180",
+      "direction": 180.0
+    }
+  }
+}
