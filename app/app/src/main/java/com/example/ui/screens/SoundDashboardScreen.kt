@@ -23,13 +23,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -76,9 +77,11 @@ fun SoundDashboardScreen(
     connectionStatus: StatusConexaoEsp32 = StatusConexaoEsp32.CONECTADO,
     serverAddress: String = "192.168.0.234:8080",
     isSimulated: Boolean = false,
+    isDiscovering: Boolean = false,
     onSelectNode: (String) -> Unit = {},
     onRemoteCommand: (targetNode: String, action: String, value: Int) -> Unit = { _, _, _ -> },
     onReconnect: () -> Unit = {},
+    onDiscoverServer: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     onResetStats: () -> Unit,
     onNavigateToAlerts: () -> Unit,
@@ -125,25 +128,28 @@ fun SoundDashboardScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
     ) {
-        // Card de status quando desconectado do BackSense 2.0 (sem simulação ativa)
-        if (!isSimulated && connectionStatus == StatusConexaoEsp32.DESCONECTADO) {
+        // Card de status quando desconectado ou procurando automaticamente o BackSense 2.0 (sem simulação ativa)
+        if (!isSimulated && (connectionStatus == StatusConexaoEsp32.DESCONECTADO || isDiscovering)) {
+            val corBordaCard = if (isDiscovering) CyanNeon else AmberWarn
             item {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(AmberWarn.copy(alpha = 0.12f))
-                        .border(1.dp, AmberWarn.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .background(corBordaCard.copy(alpha = 0.12f))
+                        .border(1.dp, corBordaCard.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                         .padding(14.dp)
                 ) {
                     Text(
-                        text = "BackSense 2.0 não encontrado em $serverAddress",
+                        text = if (isDiscovering) "Procurando BackSense 2.0 na rede..."
+                        else "BackSense 2.0 não encontrado em $serverAddress",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = AmberWarn
+                        color = corBordaCard
                     )
                     Text(
-                        text = "Verifique se o servidor Rust está rodando no PC e na mesma rede Wi-Fi.",
+                        text = if (isDiscovering) "Escutando beacon automático BSSR na rede Wi-Fi (UDP :5008)."
+                        else "Verifique se o servidor Rust está rodando no PC e na mesma rede Wi-Fi.",
                         fontSize = 11.sp,
                         color = TechSlate400,
                         modifier = Modifier.padding(top = 2.dp)
@@ -151,14 +157,25 @@ fun SoundDashboardScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = onReconnect,
+                            onClick = onDiscoverServer,
+                            enabled = !isDiscovering,
                             colors = ButtonDefaults.buttonColors(containerColor = CyanNeon, contentColor = Color.Black),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.weight(1f).height(38.dp)
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Reconectar", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            if (isDiscovering) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = CyanNeon
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Buscando...", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            } else {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Procurar IP", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                         OutlinedButton(
                             onClick = onNavigateToSettings,

@@ -13,6 +13,7 @@ import com.example.model.TelemetriaBackSense
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -68,12 +70,15 @@ class NoiseRepository(
                     _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE
                 ) return@launch
                 if (conectado) {
+                    pararDescobertaContinua()
+                    _buscandoServidor.value = false
                     _statusConexao.value = StatusConexaoEsp32.CONECTADO
                     val cfg = _configuracaoEsp32.value
                     registrarLogPacote("[MQTT] Conectado a ${cfg.hostLimpo()}:${cfg.portaMqtt}")
                 } else {
                     _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
                     registrarLogPacote("[MQTT] Desconectado (${motivo ?: "reconectando..."})")
+                    iniciarDescobertaContinua()
                 }
             }
         },
@@ -81,14 +86,20 @@ class NoiseRepository(
             tratarMensagemMqttRecebida(topic, payload)
         }
     )
+    private val serverDiscovery = BackSenseServerDiscovery(contexto)
     private var tarefaTelemetria: Job? = null
     private var tarefaReconexao: Job? = null
+    private var tarefaDescoberta: Job? = null
+    private var tarefaBuscaInicial: Job? = null
     private var contadorPassos = 0L
     private var ultimoPontoGraficoMs = 0L
     private var ultimoLogMs = 0L
 
     private val _statusConexao = MutableStateFlow(StatusConexaoEsp32.DESCONECTADO)
     val statusConexao: StateFlow<StatusConexaoEsp32> = _statusConexao.asStateFlow()
+
+    private val _buscandoServidor = MutableStateFlow(false)
+    val buscandoServidor: StateFlow<Boolean> = _buscandoServidor.asStateFlow()
 
     private val _configuracaoEsp32 = MutableStateFlow(carregarConfigEsp32())
     val configuracaoEsp32: StateFlow<ConfiguracaoEsp32> = _configuracaoEsp32.asStateFlow()
@@ -126,7 +137,8 @@ class NoiseRepository(
             ganhoCalibracaoMicrofoneDb = prefs.getFloat("ganho_db", padrao.ganhoCalibracaoMicrofoneDb),
             utilizaWebSocket = true,
             usarMqttDireto = prefs.getBoolean("usar_mqtt_direto", padrao.usarMqttDireto),
-            modoSimuladoAtivo = prefs.getBoolean("modo_simulado", padrao.modoSimuladoAtivo)
+            modoSimuladoAtivo = prefs.getBoolean("modo_simulado", padrao.modoSimuladoAtivo),
+            descobertaAutomaticaAtiva = prefs.getBoolean("auto_descoberta", padrao.descobertaAutomaticaAtiva)
         )
     }
 
@@ -151,6 +163,7 @@ class NoiseRepository(
             .putFloat("ganho_db", cfg.ganhoCalibracaoMicrofoneDb)
             .putBoolean("usar_mqtt_direto", cfg.usarMqttDireto)
             .putBoolean("modo_simulado", cfg.modoSimuladoAtivo)
+            .putBoolean("auto_descoberta", cfg.descobertaAutomaticaAtiva)
             .apply()
     }
 
@@ -213,14 +226,81 @@ class NoiseRepository(
         }
     }
 
-    private fun aplicarModoDeOperacao() {
+    private fun conectarCanalAtual() {
+        val cfg = _configuracaoEsp32.value
+        if (cfg.usarMqttDireto) {
+            fecharWebSocketSilencioso()
+            tarefaReconexao?.cancel()
+            conectarBackSenseMqtt()
+        } else {
+            mqttClient.stop()
+            conectarBackSenseWebSocket()
+        }
+    }
+
+    private fun iniciarDescobertaContinua() {
+        val cfg = _configuracaoEsp32.value
+        if (!cfg.descobertaAutomaticaAtiva ||
+            cfg.modoSimuladoAtivo ||
+            _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE ||
+            tarefaDescoberta?.isActive == true
+        ) {
+            return
+        }
+        tarefaDescoberta = serverDiscovery.iniciarEscutaContinua(escopoCorrotina) { descoberto ->
+            escopoCorrotina.launch(Dispatchers.Main.immediate) {
+                aplicarServidorDescoberto(descoberto, forcarReconexao = false)
+            }
+        }
+    }
+
+    private fun pararDescobertaContinua() {
+        tarefaDescoberta?.cancel()
+        tarefaDescoberta = null
+    }
+
+    private fun aplicarServidorDescoberto(
+        descoberto: DescobertaServidorBackSense,
+        forcarReconexao: Boolean
+    ) {
+        val cfgAtual = _configuracaoEsp32.value
+        val mudouHostOuPortas = cfgAtual.hostLimpo() != descoberto.host ||
+            cfgAtual.portaBroker != descoberto.portaWeb ||
+            cfgAtual.portaMqtt != descoberto.portaMqtt
+
+        if (mudouHostOuPortas) {
+            val atualizada = cfgAtual.copy(
+                servidorBroker = descoberto.host,
+                portaBroker = descoberto.portaWeb,
+                portaMqtt = descoberto.portaMqtt
+            )
+            _configuracaoEsp32.value = atualizada
+            salvarConfigEsp32Prefs(atualizada)
+            registrarLogPacote("[AUTO-IP] Servidor encontrado: ${descoberto.host} (WS:${descoberto.portaWeb} | MQTT:${descoberto.portaMqtt})")
+        }
+
+        if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE && !_configuracaoEsp32.value.modoSimuladoAtivo) {
+            if (mudouHostOuPortas || forcarReconexao || _statusConexao.value != StatusConexaoEsp32.CONECTADO) {
+                aplicarModoDeOperacao(pularBuscaInicial = true)
+            }
+        }
+    }
+
+    private fun aplicarModoDeOperacao(pularBuscaInicial: Boolean = false) {
+        tarefaBuscaInicial?.cancel()
+        tarefaBuscaInicial = null
+
         val cfg = _configuracaoEsp32.value
         if (_statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) {
+            pararDescobertaContinua()
+            _buscandoServidor.value = false
             fecharWebSocketSilencioso()
             mqttClient.stop()
             return
         }
         if (cfg.modoSimuladoAtivo) {
+            pararDescobertaContinua()
+            _buscandoServidor.value = false
             fecharWebSocketSilencioso()
             mqttClient.stop()
             tarefaReconexao?.cancel()
@@ -229,13 +309,46 @@ class NoiseRepository(
                 it.copy(backSense = TelemetriaBackSense(conectadoAoServidor = false, protocoloAtivo = "Simulação"))
             }
             registrarLogPacote("[SIM] Modo de simulação local ativo.")
-        } else if (cfg.usarMqttDireto) {
+        } else if (cfg.descobertaAutomaticaAtiva && !pularBuscaInicial) {
             fecharWebSocketSilencioso()
-            tarefaReconexao?.cancel()
-            conectarBackSenseMqtt()
-        } else {
             mqttClient.stop()
-            conectarBackSenseWebSocket()
+            tarefaReconexao?.cancel()
+            val descobertaAnterior = tarefaDescoberta
+            tarefaDescoberta = null
+            _statusConexao.value = StatusConexaoEsp32.CONECTANDO
+            _buscandoServidor.value = true
+            registrarLogPacote("[AUTO-IP] Procurando servidor BackSense 2.0 na rede (UDP :5008)...")
+
+            lateinit var jobBusca: Job
+            jobBusca = escopoCorrotina.launch(Dispatchers.IO) {
+                descobertaAnterior?.cancelAndJoin()
+                val encontrado = serverDiscovery.buscarUmaVez(timeoutMs = 3000L)
+                withContext(Dispatchers.Main.immediate) {
+                    if (tarefaBuscaInicial !== jobBusca) return@withContext
+                    _buscandoServidor.value = false
+                    if (_statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE ||
+                        _configuracaoEsp32.value.modoSimuladoAtivo
+                    ) {
+                        return@withContext
+                    }
+                    if (encontrado != null) {
+                        aplicarServidorDescoberto(encontrado, forcarReconexao = true)
+                    } else {
+                        registrarLogPacote("[AUTO-IP] Sem beacon imediato; tentando ${_configuracaoEsp32.value.hostLimpo()} e mantendo escuta BSSR em segundo plano.")
+                        iniciarDescobertaContinua()
+                        conectarCanalAtual()
+                    }
+                }
+            }
+            tarefaBuscaInicial = jobBusca
+        } else {
+            _buscandoServidor.value = false
+            if (cfg.descobertaAutomaticaAtiva) {
+                iniciarDescobertaContinua()
+            } else {
+                pararDescobertaContinua()
+            }
+            conectarCanalAtual()
         }
     }
 
@@ -470,6 +583,10 @@ class NoiseRepository(
             registrarLogPacote("[APP] Modo Online reativado.")
             aplicarModoDeOperacao()
         } else {
+            tarefaBuscaInicial?.cancel()
+            tarefaBuscaInicial = null
+            pararDescobertaContinua()
+            _buscandoServidor.value = false
             tarefaReconexao?.cancel()
             fecharWebSocketSilencioso()
             mqttClient.stop()
@@ -490,8 +607,68 @@ class NoiseRepository(
         salvarConfigEsp32Prefs(norm)
         registrarLogPacote("[CONFIG] Alvo BackSense salvo: ${norm.endpointWsUrl()} (Nó=${norm.topicoRuido})")
         if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE) {
-            aplicarModoDeOperacao()
+            aplicarModoDeOperacao(pularBuscaInicial = true)
         }
+    }
+
+    /**
+     * Busca manualmente o beacon UDP `BSSR` (:5008) na rede Wi-Fi local para atualizar o IP do servidor.
+     */
+    fun procurarServidorAgora() {
+        tarefaBuscaInicial?.cancel()
+        tarefaBuscaInicial = null
+        tarefaReconexao?.cancel()
+        val descobertaAnterior = tarefaDescoberta
+        tarefaDescoberta = null
+
+        if (_statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) {
+            _statusConexao.value = StatusConexaoEsp32.CONECTANDO
+        }
+        if (_configuracaoEsp32.value.modoSimuladoAtivo) {
+            registrarLogPacote("[AUTO-IP] Desative o Modo Simulação para buscar o servidor na rede.")
+            return
+        }
+
+        _buscandoServidor.value = true
+        _statusConexao.value = StatusConexaoEsp32.CONECTANDO
+        registrarLogPacote("[AUTO-IP] Buscando servidor BackSense 2.0 na rede local (UDP :5008)...")
+
+        lateinit var jobBusca: Job
+        jobBusca = escopoCorrotina.launch(Dispatchers.IO) {
+            descobertaAnterior?.cancelAndJoin()
+            val encontrado = serverDiscovery.buscarUmaVez(timeoutMs = 4500L)
+            withContext(Dispatchers.Main.immediate) {
+                if (tarefaBuscaInicial !== jobBusca) return@withContext
+                _buscandoServidor.value = false
+                if (_statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE ||
+                    _configuracaoEsp32.value.modoSimuladoAtivo
+                ) {
+                    return@withContext
+                }
+                if (encontrado != null) {
+                    aplicarServidorDescoberto(encontrado, forcarReconexao = true)
+                } else {
+                    registrarLogPacote("[AUTO-IP] Nenhum servidor BackSense encontrado na rede (UDP :5008).")
+                    if (_statusConexao.value != StatusConexaoEsp32.CONECTADO) {
+                        if (_configuracaoEsp32.value.descobertaAutomaticaAtiva) {
+                            iniciarDescobertaContinua()
+                        }
+                        conectarCanalAtual()
+                    }
+                }
+            }
+        }
+        tarefaBuscaInicial = jobBusca
+    }
+
+    fun encerrar() {
+        tarefaBuscaInicial?.cancel()
+        tarefaBuscaInicial = null
+        pararDescobertaContinua()
+        tarefaReconexao?.cancel()
+        tarefaTelemetria?.cancel()
+        fecharWebSocketSilencioso()
+        mqttClient.stop()
     }
 
     fun selecionarNoMonitorado(noId: String) {
@@ -627,6 +804,8 @@ class NoiseRepository(
             val requisicao = Request.Builder().url(url).build()
             webSocketAtivo = clienteOkHttp.newWebSocket(requisicao, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    pararDescobertaContinua()
+                    _buscandoServidor.value = false
                     if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE) {
                         _statusConexao.value = StatusConexaoEsp32.CONECTADO
                     }
@@ -664,6 +843,7 @@ class NoiseRepository(
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE && !_configuracaoEsp32.value.modoSimuladoAtivo) {
                         _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
+                        iniciarDescobertaContinua()
                         agendarReconexao()
                     }
                 }
@@ -672,6 +852,7 @@ class NoiseRepository(
                     if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE && !_configuracaoEsp32.value.modoSimuladoAtivo) {
                         _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
                         registrarLogPacote("[WS] Sem resposta de ${cfg.hostLimpo()}:${cfg.portaBroker} (${t.javaClass.simpleName}). Tentando novamente em 3s...")
+                        iniciarDescobertaContinua()
                         agendarReconexao()
                     }
                 }

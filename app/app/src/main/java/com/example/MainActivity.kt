@@ -83,6 +83,7 @@ fun EstruturaPrincipalAplicativo(viewModel: MainViewModel) {
     val alertas by viewModel.alertas.collectAsState()
     val estaMonitorando by viewModel.estaMonitorando.collectAsState()
     val registrosPacotes by viewModel.registrosPacotes.collectAsState()
+    val buscandoServidor by viewModel.buscandoServidor.collectAsState()
 
     val quantidadeAlertasPendentes = alertas.count { !it.estaReconhecido }
 
@@ -190,9 +191,11 @@ fun EstruturaPrincipalAplicativo(viewModel: MainViewModel) {
                         connectionStatus = statusConexao,
                         serverAddress = "${configuracaoEsp32.hostLimpo()}:${if (configuracaoEsp32.usarMqttDireto) configuracaoEsp32.portaMqtt else configuracaoEsp32.portaBroker}",
                         isSimulated = configuracaoEsp32.modoSimuladoAtivo,
+                        isDiscovering = buscandoServidor,
                         onSelectNode = { viewModel.selecionarNoBackSense(it) },
                         onRemoteCommand = { alvo, acao, valor -> viewModel.enviarComandoRemotoEsp(alvo, acao, valor) },
                         onReconnect = { viewModel.reconectarServidor() },
+                        onDiscoverServer = { viewModel.procurarServidorNaRede() },
                         onNavigateToSettings = { viewModel.navegarPara(AppDestination.SETTINGS) },
                         onResetStats = { viewModel.resetarEstatisticas() },
                         onNavigateToAlerts = { viewModel.navegarPara(AppDestination.ALERTS) }
@@ -213,6 +216,8 @@ fun EstruturaPrincipalAplicativo(viewModel: MainViewModel) {
                         esp32Config = configuracaoEsp32,
                         thresholdConfig = configuracaoLimiar,
                         packetLogs = registrosPacotes,
+                        isDiscovering = buscandoServidor,
+                        onDiscoverServer = { viewModel.procurarServidorNaRede() },
                         onSaveEsp32Config = { viewModel.salvarConfiguracaoEsp32(it) },
                         onSaveThresholdConfig = { viewModel.salvarConfiguracaoLimiar(it) },
                         onTestPushAlert = { viewModel.dispararAlertaTeste() },

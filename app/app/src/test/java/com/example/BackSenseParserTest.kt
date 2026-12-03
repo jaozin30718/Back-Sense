@@ -1,11 +1,20 @@
 package com.example
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import com.example.data.BackSenseMqttClient
+import com.example.data.BackSenseServerDiscovery
 import com.example.data.parseBackSenseReportsAlerts
 import com.example.data.parseBackSenseSnapshot
+import com.example.data.parseBssrPacket
 import com.example.model.SeveridadeRuido
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -13,6 +22,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.nio.charset.StandardCharsets
 
 @RunWith(RobolectricTestRunner::class)
@@ -173,6 +185,99 @@ class BackSenseParserTest {
         assertEquals(SeveridadeRuido.CRITICO, alertas[0].severidade)
         assertEquals(87.5f, alertas[0].decibeisRegistrados, 0.01f)
         assertTrue(alertas[0].titulo.contains("Nó B"))
+    }
+
+    @Test
+    fun `decodifica beacon BSSR valido com portas padrao e portas altas sem sinal`() {
+        val pktPadrao = byteArrayOf(
+            'B'.code.toByte(), 'S'.code.toByte(), 'S'.code.toByte(), 'R'.code.toByte(),
+            (5005 and 0xFF).toByte(), (5005 ushr 8).toByte(),
+            (1883 and 0xFF).toByte(), (1883 ushr 8).toByte(),
+            (8080 and 0xFF).toByte(), (8080 ushr 8).toByte()
+        )
+        val res1 = parseBssrPacket(pktPadrao, pktPadrao.size, "/192.168.1.42")
+        assertNotNull(res1)
+        assertEquals("192.168.1.42", res1!!.host)
+        assertEquals(5005, res1.portaUdp)
+        assertEquals(1883, res1.portaMqtt)
+        assertEquals(8080, res1.portaWeb)
+
+        // Portas com byte alto >= 0x80 para validar decodificacao u16 unsigned LE
+        val pktAlto = byteArrayOf(
+            'B'.code.toByte(), 'S'.code.toByte(), 'S'.code.toByte(), 'R'.code.toByte(),
+            (50001 and 0xFF).toByte(), (50001 ushr 8).toByte(),
+            (35000 and 0xFF).toByte(), (35000 ushr 8).toByte(),
+            (40000 and 0xFF).toByte(), (40000 ushr 8).toByte()
+        )
+        val res2 = parseBssrPacket(pktAlto, pktAlto.size, "10.0.0.15")
+        assertNotNull(res2)
+        assertEquals(50001, res2!!.portaUdp)
+        assertEquals(35000, res2.portaMqtt)
+        assertEquals(40000, res2.portaWeb)
+    }
+
+    @Test
+    fun `rejeita pacotes invalidos ou P2P na mesma porta do beacon BSSR`() {
+        val p2pBsid = "BSIDA12345678".toByteArray(StandardCharsets.US_ASCII)
+        assertNull(parseBssrPacket(p2pBsid, p2pBsid.size, "192.168.1.20"))
+
+        val p2pBscm = "BSCM*1234567".toByteArray(StandardCharsets.US_ASCII)
+        assertNull(parseBssrPacket(p2pBscm, p2pBscm.size, "192.168.1.20"))
+
+        val curto = byteArrayOf('B'.code.toByte(), 'S'.code.toByte(), 'S'.code.toByte(), 'R'.code.toByte(), 1, 2, 3, 4, 5)
+        assertNull(parseBssrPacket(curto, curto.size, "192.168.1.20"))
+
+        val validBytes = byteArrayOf(
+            'B'.code.toByte(), 'S'.code.toByte(), 'S'.code.toByte(), 'R'.code.toByte(),
+            (5005 and 0xFF).toByte(), (5005 ushr 8).toByte(),
+            (1883 and 0xFF).toByte(), (1883 ushr 8).toByte(),
+            (8080 and 0xFF).toByte(), (8080 ushr 8).toByte()
+        )
+        assertNull(parseBssrPacket(validBytes, validBytes.size, ""))
+        assertNull(parseBssrPacket(validBytes, validBytes.size, "0.0.0.0"))
+
+        val portaZero = byteArrayOf(
+            'B'.code.toByte(), 'S'.code.toByte(), 'S'.code.toByte(), 'R'.code.toByte(),
+            (5005 and 0xFF).toByte(), (5005 ushr 8).toByte(),
+            0, 0,
+            (8080 and 0xFF).toByte(), (8080 ushr 8).toByte()
+        )
+        assertNull(parseBssrPacket(portaZero, portaZero.size, "192.168.1.20"))
+    }
+
+    @Test
+    fun `descobre servidor via datagrama UDP BSSR real em loopback ignorando P2P`() = runBlocking {
+        val portaLivre = DatagramSocket(0).use { it.localPort }
+        val contexto = ApplicationProvider.getApplicationContext<Context>()
+        val discovery = BackSenseServerDiscovery(contexto, portaDescoberta = portaLivre)
+
+        val senderJob = launch(Dispatchers.IO) {
+            delay(150)
+            DatagramSocket().use { sender ->
+                val p2p = "BSIDB00000000".toByteArray(StandardCharsets.US_ASCII)
+                val bssr = byteArrayOf(
+                    'B'.code.toByte(), 'S'.code.toByte(), 'S'.code.toByte(), 'R'.code.toByte(),
+                    (5005 and 0xFF).toByte(), (5005 ushr 8).toByte(),
+                    (1883 and 0xFF).toByte(), (1883 ushr 8).toByte(),
+                    (8080 and 0xFF).toByte(), (8080 ushr 8).toByte()
+                )
+                val dest = InetAddress.getByName("127.0.0.1")
+                repeat(4) {
+                    sender.send(DatagramPacket(p2p, p2p.size, dest, portaLivre))
+                    sender.send(DatagramPacket(bssr, bssr.size, dest, portaLivre))
+                    delay(120)
+                }
+            }
+        }
+
+        val encontrado = discovery.buscarUmaVez(timeoutMs = 2500L)
+        senderJob.cancel()
+
+        assertNotNull(encontrado)
+        assertEquals("127.0.0.1", encontrado!!.host)
+        assertEquals(5005, encontrado.portaUdp)
+        assertEquals(1883, encontrado.portaMqtt)
+        assertEquals(8080, encontrado.portaWeb)
     }
 }
 

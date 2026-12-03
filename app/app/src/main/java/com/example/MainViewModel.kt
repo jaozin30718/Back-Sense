@@ -37,6 +37,7 @@ class MainViewModel(aplicacao: Application) : AndroidViewModel(aplicacao) {
     val alertas: StateFlow<List<AlertaRuido>> = repositorioRuido.alertas
     val estaMonitorando: StateFlow<Boolean> = repositorioRuido.estaMonitorando
     val registrosPacotes: StateFlow<List<String>> = repositorioRuido.registrosPacotes
+    val buscandoServidor: StateFlow<Boolean> = repositorioRuido.buscandoServidor
 
     /**
      * Altera o destino de navegação ativo.
@@ -127,6 +128,18 @@ class MainViewModel(aplicacao: Application) : AndroidViewModel(aplicacao) {
      */
     fun reconectarServidor() {
         repositorioRuido.reconectarAgora()
+    }
+
+    /**
+     * Procura automaticamente o servidor BackSense 2.0 na rede Wi-Fi via beacon UDP BSSR (:5008).
+     */
+    fun procurarServidorNaRede() {
+        repositorioRuido.procurarServidorAgora()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        repositorioRuido.encerrar()
     }
 
     /**

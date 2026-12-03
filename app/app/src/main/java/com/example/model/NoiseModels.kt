@@ -154,7 +154,8 @@ data class ConfiguracaoEsp32(
     val ganhoCalibracaoMicrofoneDb: Float = 0.0f, // Offset de calibração em dB
     val utilizaWebSocket: Boolean = true,
     val usarMqttDireto: Boolean = false,
-    val modoSimuladoAtivo: Boolean = false
+    val modoSimuladoAtivo: Boolean = false,
+    val descobertaAutomaticaAtiva: Boolean = true
 ) {
     fun hostLimpo(): String = servidorBroker
         .trim()

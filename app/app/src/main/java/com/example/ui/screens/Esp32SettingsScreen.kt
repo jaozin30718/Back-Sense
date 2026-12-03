@@ -24,12 +24,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -72,6 +75,8 @@ fun Esp32SettingsScreen(
     esp32Config: ConfiguracaoEsp32,
     thresholdConfig: ConfiguracaoLimiarRuido,
     packetLogs: List<String>,
+    isDiscovering: Boolean = false,
+    onDiscoverServer: () -> Unit = {},
     onSaveEsp32Config: (ConfiguracaoEsp32) -> Unit,
     onSaveThresholdConfig: (ConfiguracaoLimiarRuido) -> Unit,
     onTestPushAlert: () -> Unit,
@@ -86,6 +91,7 @@ fun Esp32SettingsScreen(
     var ganhoOffsetMicrofone by remember(esp32Config) { mutableStateOf(esp32Config.ganhoCalibracaoMicrofoneDb) }
     var usarMqttDireto by remember(esp32Config) { mutableStateOf(esp32Config.usarMqttDireto) }
     var modoSimuladoAtivo by remember(esp32Config) { mutableStateOf(esp32Config.modoSimuladoAtivo) }
+    var descobertaAutomaticaAtiva by remember(esp32Config) { mutableStateOf(esp32Config.descobertaAutomaticaAtiva) }
 
     var limiarAviso by remember(thresholdConfig) { mutableStateOf(thresholdConfig.limiarAvisoDb) }
     var limiarCritico by remember(thresholdConfig) { mutableStateOf(thresholdConfig.limiarCriticoDb) }
@@ -365,6 +371,51 @@ fun Esp32SettingsScreen(
                     )
                 }
 
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = onDiscoverServer,
+                    enabled = !isDiscovering && !modoSimuladoAtivo,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .testTag("btn_discover_server")
+                ) {
+                    if (isDiscovering) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = CyanNeon
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Procurando servidor na rede...", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CyanNeon)
+                    } else {
+                        Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp), tint = CyanNeon)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Procurar Servidor na Rede (Auto-IP)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CyanNeon)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Descoberta Automática de IP (UDP :5008)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TechWhite)
+                        Text("Localiza automaticamente o servidor BackSense 2.0 na rede Wi-Fi ao abrir ou perder conexão", fontSize = 10.sp, color = TechSlate400)
+                    }
+
+                    Switch(
+                        checked = descobertaAutomaticaAtiva,
+                        onCheckedChange = { descobertaAutomaticaAtiva = it },
+                        colors = SwitchDefaults.colors(checkedTrackColor = CyanNeon, checkedThumbColor = Color.Black)
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Row(
@@ -418,7 +469,8 @@ fun Esp32SettingsScreen(
                                 topicoRuido = topicoRuido,
                                 ganhoCalibracaoMicrofoneDb = ganhoOffsetMicrofone,
                                 usarMqttDireto = usarMqttDireto,
-                                modoSimuladoAtivo = modoSimuladoAtivo
+                                modoSimuladoAtivo = modoSimuladoAtivo,
+                                descobertaAutomaticaAtiva = descobertaAutomaticaAtiva
                             )
                         )
                         onSaveThresholdConfig(
@@ -502,7 +554,7 @@ fun Esp32SettingsScreen(
                                     fontFamily = FontFamily.Monospace,
                                     color = when {
                                         log.contains("Crítico") || log.contains("8") -> CoralAlarm
-                                        log.contains("MIC") -> CyanNeon
+                                        log.contains("MIC") || log.contains("[AUTO-IP]") -> CyanNeon
                                         else -> TechWhite
                                     }
                                 )

@@ -18,10 +18,10 @@ sao gravados dentro da subpasta "dados\".
       iniciar_windows.bat
   (Para demonstracao sem ESP32-S3, passe o argumento --sim)
 
-  OBS sobre Windows: como esta maquina de build roda Linux sem
-  cross-compiler MinGW instalado, gere "bin\backsense_windows.exe"
-  uma unica vez rodando "compilar_windows.bat" em um PC Windows
-  com Rust (https://rustup.rs) antes de levar para a apresentacao.
+  OBS: Os executaveis prontos em "bin\backsense_windows.exe" e
+  "bin\backsense_linux" sao totalmente autonomos — o notebook de
+  destino NAO precisa ter Rust, Node.js, Python ou Mosquitto.
+  ("compilar_windows.bat" e apenas opcional se voce alterar o codigo.)
 
 - No Celular Android:
   Instale o arquivo "BackSense_Android.apk" no aparelho.
