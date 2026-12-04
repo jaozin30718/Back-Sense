@@ -33,25 +33,27 @@ class BackSenseMqttClient(
     private var isConnected: Boolean = false
     private val writeLock = Any()
     private val packetIdGen = AtomicInteger(1)
+    private val sessionGen = AtomicInteger(0)
 
     fun start(host: String, port: Int, clientId: String, topics: List<String>) {
         stop()
+        val myGen = sessionGen.incrementAndGet()
         runnerJob = scope.launch(Dispatchers.IO) {
             var pingJob: Job? = null
-            while (isActive) {
+            while (isActive && myGen == sessionGen.get()) {
                 var sock: Socket? = null
                 try {
                     val s = Socket()
-                    s.connect(InetSocketAddress(host, port), 4000)
+                    s.connect(InetSocketAddress(host, port), 8000)
                     s.tcpNoDelay = true
-                    s.soTimeout = 30000
+                    s.soTimeout = 45000
                     sock = s
                     activeSocket = s
                     val out = s.getOutputStream()
                     outputStream = out
                     val input = DataInputStream(s.getInputStream())
 
-                    val connectPkt = encodeConnect(clientId, keepAliveSeconds = 15)
+                    val connectPkt = encodeConnect(clientId, keepAliveSeconds = 30)
                     synchronized(writeLock) {
                         out.write(connectPkt)
                         out.flush()
@@ -70,17 +72,19 @@ class BackSenseMqttClient(
                         }
                     }
 
-                    isConnected = true
-                    onConnectionChanged(true, null)
+                    if (myGen == sessionGen.get()) {
+                        isConnected = true
+                        onConnectionChanged(true, null)
+                    }
 
                     pingJob = launch {
-                        while (isActive && isConnected) {
-                            delay(12_000L)
+                        while (isActive && isConnected && myGen == sessionGen.get()) {
+                            delay(15_000L)
                             sendRaw(byteArrayOf(0xC0.toByte(), 0x00))
                         }
                     }
 
-                    while (isActive) {
+                    while (isActive && myGen == sessionGen.get()) {
                         val pkt = readPacket(input) ?: break
                         when (pkt.packetType) {
                             3 -> {
@@ -89,13 +93,15 @@ class BackSenseMqttClient(
                                     if (parsed.qos == 1 && parsed.packetId != null) {
                                         sendRaw(encodePuback(parsed.packetId))
                                     }
-                                    onMessageReceived(parsed.topic, parsed.payload)
+                                    if (myGen == sessionGen.get()) {
+                                        onMessageReceived(parsed.topic, parsed.payload)
+                                    }
                                 }
                             }
                         }
                     }
                 } catch (e: Exception) {
-                    if (isActive) {
+                    if (isActive && myGen == sessionGen.get()) {
                         onConnectionChanged(false, e.message ?: e.javaClass.simpleName)
                     }
                 } finally {
@@ -104,10 +110,12 @@ class BackSenseMqttClient(
                     pingJob = null
                     outputStream = null
                     runCatching { sock?.close() }
-                    activeSocket = null
+                    if (activeSocket === sock) {
+                        activeSocket = null
+                    }
                 }
 
-                if (isActive) {
+                if (isActive && myGen == sessionGen.get()) {
                     delay(3000L)
                 }
             }
@@ -115,6 +123,7 @@ class BackSenseMqttClient(
     }
 
     fun stop() {
+        sessionGen.incrementAndGet()
         isConnected = false
         runnerJob?.cancel()
         runnerJob = null

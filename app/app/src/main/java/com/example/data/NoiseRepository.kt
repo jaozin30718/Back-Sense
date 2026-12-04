@@ -52,8 +52,10 @@ class NoiseRepository(
 
     private val clienteOkHttp = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS) // WebSocket contínuo sem timeout de leitura ociosa
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .pingInterval(10, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val clienteHttpCurto = OkHttpClient.Builder()
@@ -70,6 +72,7 @@ class NoiseRepository(
                     _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE
                 ) return@launch
                 if (conectado) {
+                    falhasConsecutivasWs = 0
                     pararDescobertaContinua()
                     _buscandoServidor.value = false
                     _statusConexao.value = StatusConexaoEsp32.CONECTADO
@@ -91,6 +94,10 @@ class NoiseRepository(
     private var tarefaReconexao: Job? = null
     private var tarefaDescoberta: Job? = null
     private var tarefaBuscaInicial: Job? = null
+    @Volatile
+    private var wsSessaoSeq = 0L
+    private var falhasConsecutivasWs = 0
+    private var ultimoTriggerBssrMs = 0L
     private var contadorPassos = 0L
     private var ultimoPontoGraficoMs = 0L
     private var ultimoLogMs = 0L
@@ -279,10 +286,20 @@ class NoiseRepository(
             registrarLogPacote("[AUTO-IP] Servidor encontrado: ${descoberto.host} (WS:${descoberto.portaWeb} | MQTT:${descoberto.portaMqtt})")
         }
 
-        if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE && !_configuracaoEsp32.value.modoSimuladoAtivo) {
-            if (mudouHostOuPortas || forcarReconexao || _statusConexao.value != StatusConexaoEsp32.CONECTADO) {
-                aplicarModoDeOperacao(pularBuscaInicial = true)
-            }
+        if (_statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE || _configuracaoEsp32.value.modoSimuladoAtivo) {
+            return
+        }
+
+        val agora = System.currentTimeMillis()
+        if (mudouHostOuPortas || forcarReconexao) {
+            ultimoTriggerBssrMs = agora
+            aplicarModoDeOperacao(pularBuscaInicial = true)
+        } else if (_statusConexao.value == StatusConexaoEsp32.DESCONECTADO &&
+            (agora - ultimoTriggerBssrMs) >= 3500L
+        ) {
+            // Debounce contra o par de beacons BSSR (broadcast global + subrede)
+            ultimoTriggerBssrMs = agora
+            aplicarModoDeOperacao(pularBuscaInicial = true)
         }
     }
 
@@ -343,11 +360,8 @@ class NoiseRepository(
             tarefaBuscaInicial = jobBusca
         } else {
             _buscandoServidor.value = false
-            if (cfg.descobertaAutomaticaAtiva) {
-                iniciarDescobertaContinua()
-            } else {
-                pararDescobertaContinua()
-            }
+            // Mantém a escuta BSSR parada durante o handshake inicial; só ativa se houver falhas repetidas
+            pararDescobertaContinua()
             conectarCanalAtual()
         }
     }
@@ -767,25 +781,30 @@ class NoiseRepository(
     }
 
     private fun fecharWebSocketSilencioso() {
+        wsSessaoSeq++
+        val antigo = webSocketAtivo
+        webSocketAtivo = null
         try {
-            webSocketAtivo?.close(1000, "Encerrando")
+            antigo?.close(1000, "Encerrando")
         } catch (_: Exception) {
         }
-        webSocketAtivo = null
     }
 
     private fun agendarReconexao() {
         val cfg = _configuracaoEsp32.value
         if (cfg.modoSimuladoAtivo || _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) return
         if (tarefaReconexao?.isActive == true) return
+        val esperaMs = if (falhasConsecutivasWs <= 1) 1500L else 3000L
         tarefaReconexao = escopoCorrotina.launch(Dispatchers.IO) {
-            delay(3000)
-            val atual = _configuracaoEsp32.value
-            if (!atual.modoSimuladoAtivo &&
-                _statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE &&
-                _statusConexao.value != StatusConexaoEsp32.CONECTADO
-            ) {
-                conectarBackSenseWebSocket()
+            delay(esperaMs)
+            withContext(Dispatchers.Main.immediate) {
+                val atual = _configuracaoEsp32.value
+                if (!atual.modoSimuladoAtivo &&
+                    !atual.usarMqttDireto &&
+                    _statusConexao.value == StatusConexaoEsp32.DESCONECTADO
+                ) {
+                    conectarBackSenseWebSocket()
+                }
             }
         }
     }
@@ -797,6 +816,7 @@ class NoiseRepository(
         if (cfg.modoSimuladoAtivo || _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) return
 
         val url = cfg.endpointWsUrl()
+        val sessaoId = ++wsSessaoSeq
         _statusConexao.value = StatusConexaoEsp32.CONECTANDO
         registrarLogPacote("[WS] Conectando ao BackSense 2.0: $url")
 
@@ -804,22 +824,26 @@ class NoiseRepository(
             val requisicao = Request.Builder().url(url).build()
             webSocketAtivo = clienteOkHttp.newWebSocket(requisicao, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    pararDescobertaContinua()
-                    _buscandoServidor.value = false
-                    if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE) {
-                        _statusConexao.value = StatusConexaoEsp32.CONECTADO
+                    escopoCorrotina.launch(Dispatchers.Main.immediate) {
+                        if (sessaoId != wsSessaoSeq) return@launch
+                        falhasConsecutivasWs = 0
+                        pararDescobertaContinua()
+                        _buscandoServidor.value = false
+                        if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE) {
+                            _statusConexao.value = StatusConexaoEsp32.CONECTADO
+                        }
+                        registrarLogPacote("[WS] Conectado ao BackSense 2.0 ($url)")
+                        val noFoco = normalizarAlvoNo(_configuracaoEsp32.value.topicoRuido)
+                        if (noFoco != "GLOBAL") {
+                            val cmd = JSONObject().put("cmd", "select_node").put("node_id", noFoco).toString()
+                            webSocket.send(cmd)
+                        }
+                        buscarAlertasHistoricosServidor()
                     }
-                    registrarLogPacote("[WS] Conectado ao BackSense 2.0 ($url)")
-                    val noFoco = normalizarAlvoNo(_configuracaoEsp32.value.topicoRuido)
-                    if (noFoco != "GLOBAL") {
-                        val cmd = JSONObject().put("cmd", "select_node").put("node_id", noFoco).toString()
-                        webSocket.send(cmd)
-                    }
-                    buscarAlertasHistoricosServidor()
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (!_estaMonitorando.value || _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) return
+                    if (sessaoId != wsSessaoSeq || !_estaMonitorando.value || _statusConexao.value == StatusConexaoEsp32.MODO_OFFLINE) return
                     val cfgAtual = _configuracaoEsp32.value
                     val parsed = parseBackSenseSnapshot(
                         text,
@@ -841,25 +865,42 @@ class NoiseRepository(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE && !_configuracaoEsp32.value.modoSimuladoAtivo) {
-                        _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
-                        iniciarDescobertaContinua()
-                        agendarReconexao()
+                    escopoCorrotina.launch(Dispatchers.Main.immediate) {
+                        if (sessaoId != wsSessaoSeq) return@launch
+                        if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE && !_configuracaoEsp32.value.modoSimuladoAtivo) {
+                            falhasConsecutivasWs++
+                            _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
+                            if (falhasConsecutivasWs >= 2) {
+                                iniciarDescobertaContinua()
+                            }
+                            agendarReconexao()
+                        }
                     }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE && !_configuracaoEsp32.value.modoSimuladoAtivo) {
-                        _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
-                        registrarLogPacote("[WS] Sem resposta de ${cfg.hostLimpo()}:${cfg.portaBroker} (${t.javaClass.simpleName}). Tentando novamente em 3s...")
-                        iniciarDescobertaContinua()
-                        agendarReconexao()
+                    escopoCorrotina.launch(Dispatchers.Main.immediate) {
+                        if (sessaoId != wsSessaoSeq) return@launch
+                        if (_statusConexao.value != StatusConexaoEsp32.MODO_OFFLINE && !_configuracaoEsp32.value.modoSimuladoAtivo) {
+                            falhasConsecutivasWs++
+                            _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
+                            val detalhe = t.message?.take(48) ?: t.javaClass.simpleName
+                            registrarLogPacote("[WS] Sem resposta de ${cfg.hostLimpo()}:${cfg.portaBroker} ($detalhe). Reconectando...")
+                            if (falhasConsecutivasWs >= 2) {
+                                iniciarDescobertaContinua()
+                            }
+                            agendarReconexao()
+                        }
                     }
                 }
             })
         } catch (e: Exception) {
+            falhasConsecutivasWs++
             _statusConexao.value = StatusConexaoEsp32.DESCONECTADO
             registrarLogPacote("[WS] Erro ao abrir WebSocket: ${e.message}")
+            if (falhasConsecutivasWs >= 2) {
+                iniciarDescobertaContinua()
+            }
             agendarReconexao()
         }
     }

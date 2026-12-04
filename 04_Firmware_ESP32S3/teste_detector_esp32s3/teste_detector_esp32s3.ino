@@ -39,7 +39,7 @@
 
 // ================= CONFIGURAÇÃO DE REDE WI-FI (OPCIONAL) =================
 
-const char* WIFI_SSID = "Cavalo_De_Troia";       // Nome do seu Wi-Fi
+const char* WIFI_SSID = "Cavalo_De_Troia1";       // Nome do seu Wi-Fi
 const char* WIFI_PASS = "Cavalo1020301@";      // Senha do seu Wi-Fi
 const char* SERVER_IP = "192.168.0.234";       // IP fallback (usado apenas se AUTO_DISCOVER_SERVER_FIRST == 0)
 #define AUTO_DISCOVER_SERVER_FIRST     1       // 1 = procura servidor na rede (BSSR :5008) antes de transmitir; 0 = usa SERVER_IP fixo
@@ -109,6 +109,8 @@ static constexpr double BUTTERWORTH_4_QS[BIQUAD_STAGES] = {0.5411961001461970, 1
 WiFiUDP udp;
 WiFiUDP peer_udp;
 static volatile bool wifi_conectado = false;
+static volatile bool wifi_connecting = false;
+static volatile uint32_t last_wifi_disc_ms = 0;
 static char runtime_server_ip[24] = {0};
 static uint16_t runtime_server_port = SERVER_PORT;
 static uint16_t runtime_mqtt_port = MQTT_BROKER_PORT;
@@ -236,6 +238,21 @@ static_assert(sizeof(AudioPacket) == (AUDIO_HDR_BYTES + DET4_PAYLOAD_BYTES), "Ta
 static_assert(sizeof(BscmCmdPacket) == 12, "BscmCmdPacket deve ter 12 bytes");
 static_assert(sizeof(BsstStatusPacket) == 12, "BsstStatusPacket deve ter 12 bytes");
 static_assert(sizeof(BssrBeaconPacket) == 10, "BssrBeaconPacket deve ter 10 bytes");
+
+// Mantem funcoes somente apos todas as structs para o autoproto do Arduino IDE nao preceder os tipos
+static const char* wifi_reason_str(uint8_t reason) {
+    switch (reason) {
+        case 2:
+        case 3:
+        case 202: return "AUTH_FAIL/senha";
+        case 15:  return "HANDSHAKE_TIMEOUT/senha";
+        case 201: return "NO_AP_FOUND/2.4GHz";
+        case 203: return "ASSOC_FAIL";
+        case 204: return "HANDSHAKE_TIMEOUT";
+        case 205: return "CONNECTION_FAIL";
+        default:  return "OUTRO";
+    }
+}
 
 static inline size_t audio_packet_payload_bytes(const AudioPacket &pkt) {
     return (pkt.magic[3] == '5') ? DET5_PAYLOAD_BYTES : DET4_PAYLOAD_BYTES;
@@ -1577,9 +1594,14 @@ void task_rede_serial(void *param) {
 #endif
         } else if (!wifi_conectado) {
             static uint32_t ultimo_reconnect = 0;
-            if (millis() - ultimo_reconnect > 5000) {
-                ultimo_reconnect = millis();
+            uint32_t agora = millis();
+            if (!wifi_connecting &&
+                (agora - ultimo_reconnect) >= 10000UL &&
+                (agora - last_wifi_disc_ms) >= 4000UL) {
+                ultimo_reconnect = agora;
                 if (WiFi.status() != WL_CONNECTED) {
+                    WiFi.setTxPower(WIFI_POWER_17dBm);
+                    wifi_connecting = true;
                     WiFi.reconnect();
                 }
             }
@@ -1618,6 +1640,8 @@ void setup() {
     WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
         if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
             wifi_conectado = true;
+            wifi_connecting = false;
+            WiFi.setTxPower(WIFI_TX_POWER);
             Serial.printf("\n[WiFi] Conectado com sucesso! IP do ESP32: %s\n", WiFi.localIP().toString().c_str());
             if (server_discovered && runtime_server_ip[0] != '\0') {
                 Serial.printf("[WiFi] Enviando pacotes UDP para %s:%u\n", runtime_server_ip, (unsigned)runtime_server_port);
@@ -1626,24 +1650,30 @@ void setup() {
             }
         } else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
             wifi_conectado = false;
+            wifi_connecting = false;
+            last_wifi_disc_ms = millis();
 #if AUTO_DISCOVER_SERVER_FIRST
             server_discovered = false;
 #endif
-            Serial.printf("\n[WiFi] Desconectado! Codigo de motivo: %d\n", info.wifi_sta_disconnected.reason);
+            uint8_t reason = info.wifi_sta_disconnected.reason;
+            Serial.printf("\n[WiFi] Desconectado! Codigo de motivo: %u (%s)\n",
+                          (unsigned)reason, wifi_reason_str(reason));
         }
     });
 
     if (String(WIFI_SSID) != "SEU_WIFI_AQUI") {
         Serial.println("\n[WiFi] Escaneando redes 2.4GHz disponiveis ao alcance do ESP32...");
+        WiFi.persistent(false);
         WiFi.mode(WIFI_STA);
-        WiFi.disconnect();
-        delay(100);
+        WiFi.disconnect(true, false);
+        delay(150);
         int n = WiFi.scanNetworks();
         Serial.printf("[WiFi] %d redes encontradas:\n", n);
 
         // Prioriza match exato com melhor RSSI para evitar conectar em repetidores mais fracos
         String target_ssid = WIFI_SSID;
         bool achou_exato = false;
+        bool achou_rede = false;
         int melhor_rssi = -999;
 
         for (int i = 0; i < n; i++) {
@@ -1657,20 +1687,28 @@ void setup() {
                     target_ssid = ssid_lido;
                     melhor_rssi = rssi_lido;
                     achou_exato = true;
+                    achou_rede = true;
                 }
             } else if (!achou_exato && ssid_lido.startsWith(WIFI_SSID)) {
                 if (rssi_lido > melhor_rssi) {
                     target_ssid = ssid_lido;
                     melhor_rssi = rssi_lido;
+                    achou_rede = true;
                 }
             }
         }
+        if (!achou_rede) {
+            Serial.printf("[WiFi] AVISO: Rede '%s' NAO encontrada no scan 2.4GHz (ESP32-S3 nao suporta 5GHz).\n",
+                          WIFI_SSID);
+        }
+        WiFi.scanDelete();
 
-        Serial.printf("[WiFi] Conectando a '%s' (TX Power ajustada p/ menos ruido RF)...\n", target_ssid.c_str());
+        Serial.printf("[WiFi] Conectando a '%s'...\n", target_ssid.c_str());
+        WiFi.setTxPower(WIFI_POWER_17dBm);
         WiFi.setAutoReconnect(true);
         WiFi.setSleep(false);
+        wifi_connecting = true;
         WiFi.begin(target_ssid.c_str(), WIFI_PASS);
-        WiFi.setTxPower(WIFI_TX_POWER);
 
         uint32_t t0 = millis();
         while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 15000) {

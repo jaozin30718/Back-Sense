@@ -1866,8 +1866,7 @@ async fn ws_telemetry_handler(
     ws.on_upgrade(move |socket| handle_telemetry_socket(socket, state))
 }
 
-async fn handle_telemetry_socket(socket: WebSocket, state: Arc<AppState>) {
-    let (mut sender, mut receiver) = socket.split();
+async fn handle_telemetry_socket(mut socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.telemetry_tx.subscribe();
 
     let initial_json = {
@@ -1875,31 +1874,42 @@ async fn handle_telemetry_socket(socket: WebSocket, state: Arc<AppState>) {
         snap_opt.and_then(|snap| serde_json::to_string(&snap).ok())
     };
     if let Some(json) = initial_json {
-        let _ = sender.send(Message::Text(json)).await;
+        if socket.send(Message::Text(json)).await.is_err() {
+            return;
+        }
     }
 
-    let send_task = tokio::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok(msg) => {
-                    if sender.send(Message::Text(msg)).await.is_err() {
-                        break;
+    loop {
+        tokio::select! {
+            recv = rx.recv() => {
+                match recv {
+                    Ok(msg) => {
+                        if socket.send(Message::Text(msg)).await.is_err() {
+                            break;
+                        }
                     }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
             }
-        }
-    });
-
-    while let Some(Ok(msg)) = receiver.next().await {
-        if let Message::Text(txt) = msg {
-            if let Ok(cmd) = serde_json::from_str::<ClientCommand>(&txt) {
-                apply_client_command(&state, cmd);
+            inbound = socket.next() => {
+                match inbound {
+                    Some(Ok(Message::Text(txt))) => {
+                        if let Ok(cmd) = serde_json::from_str::<ClientCommand>(&txt) {
+                            apply_client_command(&state, cmd);
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) | Some(Ok(Message::Binary(_))) => {}
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                }
             }
         }
     }
-    send_task.abort();
 }
 
 fn apply_client_command(state: &Arc<AppState>, cmd: ClientCommand) {
